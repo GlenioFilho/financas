@@ -233,7 +233,8 @@ main { max-width: 560px; margin: 0 auto; padding: 12px; }
 .cat-pick:has(input:checked) .n { color: var(--text); font-weight: 600; }
 .seg { display: flex; background: var(--bg); border-radius: 10px; padding: 3px; gap: 3px; }
 .seg label { flex: 1; }
-.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg label { position: relative; }
+.seg input { position: absolute; inset: 0; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
 .seg span { display: block; text-align: center; padding: 8px 4px; border-radius: 8px; color: var(--text); font-size: .9rem; cursor: pointer; }
 .seg input:checked + span { background: var(--card); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.15); color: var(--accent); }
 
@@ -256,3 +257,17 @@ main { max-width: 560px; margin: 0 auto; padding: 12px; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 [hidden] { display: none !important; }
+
+/* v2: valor do painel tocável, pagamento rápido, cartão "Cada pagamento" */
+.big-btn { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; font-size: 2.4rem; font-weight: 800; color: inherit; }
+.big-btn.pos { color: var(--good); } .big-btn.neg { color: var(--bad); }
+.plus-pill { font-size: .78rem; font-weight: 700; letter-spacing: 0; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 3px 10px; }
+.pay-quick .row { align-items: flex-end; }
+.split { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0 10px; }
+.split > div { display: flex; flex-direction: column; gap: 1px; background: var(--bg); border-radius: 10px; padding: 8px 10px; }
+.split b { font-variant-numeric: tabular-nums; }
+.field select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.amount input { min-width: 0; }
+.pay-quick .row > .field { flex: 1; min-width: 0; margin: 0; }
+.pay-quick .row > .field input { width: 100%; min-width: 0; box-sizing: border-box; }
+.pay-quick .row > .btn { flex: 0 0 auto; }

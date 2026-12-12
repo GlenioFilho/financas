@@ -51,13 +51,20 @@ aparelho), útil para ver como fica.
    (Mesmo ligado, um estranho só veria a casa dele: a RLS isola os dados.)
 
 ## Como os números são calculados
-- **Renda do mês** = soma dos salários lançados no mês (aba Renda; "Igual ao mês
-  passado" copia).
-- **Orçamento do grupo** = renda × % do grupo (50/30/20).
+- **Pagamentos:** cada salário recebido é um lançamento (toque no valor grande do
+  Painel, ou aba Renda → ＋ Recebi). Renda do mês = soma dos pagamentos do mês.
+- **Renda prevista** (mês corrente) = já recebido + os próximos pagamentos semanais
+  até o fim do mês, com o mesmo valor do último.
+- **Contas fixas** (aba Renda): valor e frequência. Por pagamento semanal o app separa
+  semanal × 1, mensal × 12/52, a cada 2 meses × 6/52. **Livre na semana** = pagamento −
+  separado; **gasto livre** = gastos dos 7 dias do pagamento fora das categorias ligadas
+  às contas fixas.
+- **Orçamento do grupo** = renda prevista × % do grupo (50/30/20).
 - **Orçamento da categoria** = orçamento do grupo × fatia da categoria ÷ soma das
-  fatias ativas do grupo.
-- **Sobra** = renda − todos os lançamentos do mês (inclusive o que foi para a poupança).
-  "Guardado" mostra o total das categorias de Poupança.
+  fatias ativas do grupo; se a categoria está ligada a uma conta fixa, é o valor médio
+  mensal dessa conta.
+- **Sobra (prevista)** = renda prevista − todos os lançamentos do mês (inclusive o que
+  foi para a poupança). "Guardado" mostra o total das categorias de Poupança.
 
 ## Testar no computador
 ```powershell

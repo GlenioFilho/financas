@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 1;
+const APP_VERSION = 2;
 const DEMO = !SUPABASE_URL || !SUPABASE_ANON_KEY;
 
 const GROUPS = {
@@ -11,6 +11,13 @@ const GROUPS = {
   save: { label: 'Poupança', short: 'Poupança', hint: 'reserva, investimentos', cls: 'g-save' },
 };
 const GROUP_KEYS = ['need', 'want', 'save'];
+// Contas fixas: quanto de cada pagamento semanal separar (52 semanas por ano).
+const EVERY = {
+  week: { label: 'Toda semana', unit: 'por semana', perWeek: 1 },
+  month: { label: 'Todo mês', unit: 'por mês', perWeek: 12 / 52 },
+  '2months': { label: 'A cada 2 meses', unit: 'a cada 2 meses', perWeek: 6 / 52 },
+};
+const EVERY_KEYS = ['week', 'month', '2months'];
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const MON = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 
@@ -89,26 +96,32 @@ async function supaStore() {
       const mem = ok(await sb.from('members').select('household_id').eq('user_id', uid).maybeSingle());
       if (!mem) return null;
       const h = mem.household_id;
-      const [household, members, categories, incomes, expenses] = await Promise.all([
+      const [household, members, categories, incomes, expenses, bills] = await Promise.all([
         sb.from('households').select('*').eq('id', h).single().then(ok),
         sb.from('members').select('*').eq('household_id', h).order('joined_at').then(ok),
         all(() => sb.from('categories').select('*').eq('household_id', h).order('sort')),
-        all(() => sb.from('incomes').select('*').eq('household_id', h).order('month')),
+        all(() => sb.from('incomes').select('*').eq('household_id', h).order('received_on').order('created_at')),
         all(() => sb.from('expenses').select('*').eq('household_id', h).order('spent_on').order('created_at')),
+        all(() => sb.from('bills').select('*').eq('household_id', h).order('sort')),
       ]);
-      return { household, members, categories, incomes, expenses };
+      return { household, members, categories, incomes, expenses, bills };
     },
     async createHousehold(name) { ok(await sb.rpc('create_household', { my_name: name })); },
     async joinHousehold(code, name) { ok(await sb.rpc('join_household', { code, my_name: name })); },
     async updateHousehold(id, patch) { ok(await sb.from('households').update(patch).eq('id', id)); },
     async renameMe(h, name) { ok(await sb.from('members').update({ name }).eq('household_id', h).eq('user_id', uid)); },
     async saveIncome(row) {
-      if (!row.amount) {
-        ok(await sb.from('incomes').delete().match({ household_id: row.household_id, month: row.month, person: row.person }));
-        return null;
-      }
-      return ok(await sb.from('incomes').upsert(row, { onConflict: 'household_id,month,person' }).select().single());
+      const { id, ...rest } = row;
+      if (id) return ok(await sb.from('incomes').update(rest).eq('id', id).select().single());
+      return ok(await sb.from('incomes').insert(rest).select().single());
     },
+    async deleteIncome(id) { ok(await sb.from('incomes').delete().eq('id', id)); },
+    async saveBill(row) {
+      const { id, ...rest } = row;
+      if (id) return ok(await sb.from('bills').update(rest).eq('id', id).select().single());
+      return ok(await sb.from('bills').insert(rest).select().single());
+    },
+    async deleteBill(id) { ok(await sb.from('bills').delete().eq('id', id)); },
     async addExpense(row) { return ok(await sb.from('expenses').insert(row).select().single()); },
     async updateExpense(id, patch) { return ok(await sb.from('expenses').update(patch).eq('id', id).select().single()); },
     async deleteExpense(id) { ok(await sb.from('expenses').delete().eq('id', id)); },
@@ -120,7 +133,7 @@ async function supaStore() {
     subscribe(h, cb) {
       if (channel) sb.removeChannel(channel);
       channel = sb.channel('casa-' + h);
-      for (const t of ['categories', 'incomes', 'expenses', 'members']) {
+      for (const t of ['categories', 'incomes', 'expenses', 'bills', 'members']) {
         channel.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: `household_id=eq.${h}` }, cb);
         // Apagar não aceita filtro no Supabase Realtime.
         channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table: t }, cb);
@@ -132,10 +145,18 @@ async function supaStore() {
 }
 
 function demoStore() {
-  const KEY = 'financas-demo-v1';
+  const KEY = 'financas-demo-v2';
   let db = JSON.parse(localStorage.getItem(KEY) || 'null');
   const save = () => localStorage.setItem(KEY, JSON.stringify(db));
   if (!db) { db = seedDemo(); save(); }
+  localStorage.removeItem('financas-demo-v1');
+  const upsert = (t, row) => {
+    let r = row.id && db[t].find((x) => x.id === row.id);
+    if (r) Object.assign(r, row);
+    else { r = { created_at: new Date().toISOString(), ...row, id: uuid() }; db[t].push(r); }
+    save();
+    return r;
+  };
   return {
     demo: true,
     uid: () => 'u1',
@@ -147,11 +168,10 @@ function demoStore() {
     async createHousehold() {}, async joinHousehold() {},
     async updateHousehold(id, patch) { Object.assign(db.household, patch); save(); },
     async renameMe(h, name) { db.members.find((m) => m.user_id === 'u1').name = name; save(); },
-    async saveIncome(row) {
-      db.incomes = db.incomes.filter((i) => !(i.month === row.month && i.person === row.person));
-      if (row.amount) db.incomes.push({ id: uuid(), ...row });
-      save();
-    },
+    async saveIncome(row) { return upsert('incomes', row); },
+    async deleteIncome(id) { db.incomes = db.incomes.filter((x) => x.id !== id); save(); },
+    async saveBill(row) { return upsert('bills', row); },
+    async deleteBill(id) { db.bills = db.bills.filter((x) => x.id !== id); save(); },
     async addExpense(row) { const r = { id: uuid(), created_at: new Date().toISOString(), created_by: 'u1', ...row }; db.expenses.push(r); save(); return r; },
     async updateExpense(id, patch) { const r = db.expenses.find((e) => e.id === id); Object.assign(r, patch); save(); return r; },
     async deleteExpense(id) { db.expenses = db.expenses.filter((e) => e.id !== id); save(); },
@@ -176,29 +196,37 @@ function seedDemo() {
   const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const incomes = [], expenses = [];
   const now = todayIso();
+  const stamp = new Date().toISOString();
   for (let k = -5; k <= 0; k++) {
     const m = addMonths(monthOf(now), k);
-    incomes.push({ id: uuid(), household_id: h, month: m, person: 'u1', amount: 2600, note: '' });
-    incomes.push({ id: uuid(), household_id: h, month: m, person: 'u2', amount: 2100 + (k % 2 ? 150 : 0), note: '' });
     const last = k === 0 ? +now.slice(8, 10) : daysIn(m);
+    // Só um salário, toda sexta-feira.
+    for (let day = 1; day <= last; day++) {
+      if (new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, day).getDay() === 5) {
+        incomes.push({ id: uuid(), household_id: h, person: 'u1', received_on: m.slice(0, 8) + pad(day), amount: 620, note: '', created_at: stamp });
+      }
+    }
     const add = (ci, amount, day, by, note = '') => {
       if (day > last) return;
-      expenses.push({ id: uuid(), household_id: h, amount: round2(amount), category_id: 'c' + ci, spent_by: by, spent_on: m.slice(0, 8) + pad(day), note, created_at: new Date().toISOString() });
+      expenses.push({ id: uuid(), household_id: h, amount: round2(amount), category_id: 'c' + ci, spent_by: by, spent_on: m.slice(0, 8) + pad(day), note, created_at: stamp });
     };
-    add(0, 1650, 1, null, 'Aluguel');
-    add(2, 95 + rnd() * 40, 5, 'u1', 'Luz e gás'); add(2, 45, 8, 'u2', 'Internet'); add(2, 30, 10, 'u1', 'Celulares');
-    for (let i = 0; i < 9; i++) add(1, 30 + rnd() * 70, 1 + Math.floor(rnd() * 28), rnd() > 0.5 ? 'u1' : 'u2', ['Lidl', 'Aldi', 'Tesco', 'Dunnes'][i % 4]);
-    for (let i = 0; i < 5; i++) add(3, 10 + rnd() * 25, 2 + i * 5, rnd() > 0.5 ? 'u1' : 'u2', 'Leap card');
-    for (let i = 0; i < 4; i++) add(5, 18 + rnd() * 45, 3 + i * 7, rnd() > 0.5 ? 'u1' : 'u2');
-    add(6, 40 + rnd() * 60, 14, null, 'Cinema'); add(7, 30 + rnd() * 120, 18, 'u2'); add(8, 26.99, 3, 'u1', 'Netflix + Spotify');
-    if (k === -2) add(9, 420, 20, null, 'Fim de semana em Dublin');
-    add(10, 400, 2, null); add(11, 200, 2, 'u1'); add(12, 250, 6, 'u2', 'Para a família');
-    if (rnd() > 0.6) add(4, 25 + rnd() * 50, 12, 'u2', 'Farmácia');
+    add(0, 1100, 1, null, 'Aluguel');
+    add(2, 40, 8, 'u1', 'Internet'); add(2, 20, 10, 'u1', 'Celular');
+    if (+m.slice(5, 7) % 2 === 0) add(2, 150 + rnd() * 50, 5, 'u1', 'Luz (2 meses)');
+    for (let i = 0; i < 4; i++) add(1, 95 + rnd() * 35, 2 + i * 7, rnd() > 0.5 ? 'u1' : 'u2', ['Lidl', 'Aldi', 'Tesco', 'Dunnes'][i % 4]);
+    for (let i = 0; i < 4; i++) add(3, 8 + rnd() * 12, 3 + i * 7, 'u1', 'Ônibus');
+    add(5, 18 + rnd() * 20, 13, null); add(6, 20 + rnd() * 25, 20, null, 'Passeio');
+    add(8, 10.99, 3, 'u2', 'Netflix');
+    if (rnd() > 0.5) add(7, 25 + rnd() * 40, 17, 'u2');
+    add(12, 50, 6, null, 'Para a família');
   }
+  const bill = (name, emoji, amount, every, ci, i) => ({ id: 'b' + i, household_id: h, name, emoji, amount, every, category_id: 'c' + ci, active: true, sort: i });
   return {
     household: { id: h, name: 'Nossa casa', invite_code: 'DEMO12', pct_need: 50, pct_want: 30, pct_save: 20 },
     members: [{ household_id: h, user_id: 'u1', name: 'Você' }, { household_id: h, user_id: 'u2', name: 'Esposa' }],
     categories: cats, incomes, expenses,
+    bills: [bill('Aluguel', '🏠', 1100, 'month', 0, 1), bill('Internet', '🌐', 40, 'month', 2, 2),
+      bill('Mercado', '🛒', 120, 'week', 1, 3), bill('Luz', '💡', 180, '2months', 2, 4)],
   };
 }
 
@@ -217,16 +245,55 @@ const personName = (id) => (id ? member(id)?.name || '—' : 'Os dois');
 const catById = (id) => S.data.categories.find((c) => c.id === id);
 const activeCats = () => S.data.categories.filter((c) => !c.archived).sort((a, b) => a.sort - b.sort);
 
+// Contas fixas → quanto separar de cada pagamento semanal.
+const activeBills = () => (S.data.bills || []).filter((b) => b.active).sort((a, b) => a.sort - b.sort);
+const billPerWeek = (b) => num(b.amount) * (EVERY[b.every]?.perWeek || 0);
+const reservePerPay = () => activeBills().reduce((s, b) => s + billPerWeek(b), 0);
+const addDays = (d, k) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + k); return iso(x); };
+
+// Último pagamento até hoje (ou até o fim do mês que está na tela, se for um mês passado).
+function lastPay() {
+  const end = S.month === monthOf(todayIso()) ? todayIso() : addDays(addMonths(S.month, 1), -1);
+  let best = null;
+  for (const i of S.data.incomes) {
+    if (i.received_on <= end && (!best || i.received_on + (i.created_at || '') > best.received_on + (best.created_at || ''))) best = i;
+  }
+  return best;
+}
+
+// A semana desse pagamento: separar para as contas, o resto é livre.
+// "Gasto livre" = gastos da semana em categorias que não são contas fixas.
+function payWeek(p) {
+  const reserve = reservePerPay();
+  const billCats = new Set(activeBills().map((b) => b.category_id).filter(Boolean));
+  const end = addDays(p.received_on, 6);
+  const free = S.data.expenses
+    .filter((e) => e.spent_on >= p.received_on && e.spent_on <= end && !billCats.has(e.category_id))
+    .reduce((s, e) => s + num(e.amount), 0);
+  const livre = num(p.amount) - reserve;
+  return { reserve, livre, free, left: livre - free, end };
+}
+
 // Orçamento sugerido: renda × % do grupo × % da categoria dentro do grupo.
 function computeMonth(m) {
   const d = S.data;
-  const incomes = d.incomes.filter((i) => i.month === m);
+  const incomes = d.incomes.filter((i) => i.received_on.slice(0, 7) === m.slice(0, 7));
   const income = incomes.reduce((s, i) => s + num(i.amount), 0);
+  // Mês corrente: soma os pagamentos semanais que ainda vão cair (mesmo valor do último).
+  let expected = income;
+  if (m === monthOf(todayIso())) {
+    const monthEnd = addDays(addMonths(m, 1), -1);
+    for (const mm of d.members) {
+      const p = lastOf(mm.user_id);
+      if (!p || p.received_on < addDays(todayIso(), -14)) continue;
+      for (let day = addDays(p.received_on, 7); day <= monthEnd; day = addDays(day, 7)) if (day.slice(0, 7) === m.slice(0, 7)) expected += num(p.amount);
+    }
+  }
   const exps = d.expenses.filter((e) => e.spent_on.slice(0, 7) === m.slice(0, 7));
   const spent = exps.reduce((s, e) => s + num(e.amount), 0);
   const pct = { need: num(d.household.pct_need), want: num(d.household.pct_want), save: num(d.household.pct_save) };
   const groups = {};
-  for (const g of GROUP_KEYS) groups[g] = { budget: (income * pct[g]) / 100, spent: 0, pct: pct[g] };
+  for (const g of GROUP_KEYS) groups[g] = { budget: (expected * pct[g]) / 100, spent: 0, pct: pct[g] };
   const cats = new Map();
   for (const c of d.categories) cats.set(c.id, { cat: c, spent: 0, budget: 0, count: 0 });
   for (const g of GROUP_KEYS) {
@@ -234,6 +301,10 @@ function computeMonth(m) {
     const total = list.reduce((s, c) => s + num(c.share), 0);
     for (const c of list) cats.get(c.id).budget = groups[g].budget * (total > 0 ? num(c.share) / total : 1 / list.length);
   }
+  // Categoria ligada a uma conta fixa: o orçamento é a própria conta (valor médio por mês).
+  const fixed = new Map();
+  for (const b of activeBills()) if (b.category_id && cats.has(b.category_id)) fixed.set(b.category_id, (fixed.get(b.category_id) || 0) + (billPerWeek(b) * 52) / 12);
+  for (const [id, v] of fixed) cats.get(id).budget = v;
   const none = { cat: { id: '', name: 'Sem categoria', emoji: '❔', grp: 'want' }, spent: 0, budget: 0, count: 0 };
   const byPerson = new Map();
   for (const e of exps) {
@@ -243,7 +314,7 @@ function computeMonth(m) {
     byPerson.set(e.spent_by || '', (byPerson.get(e.spent_by || '') || 0) + num(e.amount));
   }
   const catRows = [...cats.values(), none].filter((r) => r.spent > 0 || (r.budget > 0 && !r.cat.archived));
-  return { m, incomes, income, exps, spent, left: income - spent, groups, catRows, byPerson };
+  return { m, incomes, income, expected, exps, spent, left: income - spent, groups, catRows, byPerson };
 }
 
 // ── Renderização ─────────────────────────────────────────────────────────
@@ -267,24 +338,25 @@ function renderPainel() {
   const r = computeMonth(S.month);
   const isNow = S.month === monthOf(todayIso());
   let out = '';
-  if (!r.income) {
-    out += `<section class="card hero empty">
-      <h2>Quanto entrou em ${esc(MONTHS[+S.month.slice(5, 7) - 1])}?</h2>
-      <p class="muted">Digite o salário de cada um e o app divide o resto sozinho.</p>
-      ${incomeInputs(r)}
+  if (!r.income || S.payQuick) {
+    out += `<section class="card hero ${r.income ? '' : 'empty'}">
+      <div class="card-h"><h2>${r.income ? 'Recebi o pagamento' : 'Quanto você recebeu esta semana?'}</h2>${S.payQuick ? '<button class="link small" type="button" data-act="pay-cancel">Cancelar</button>' : ''}</div>
+      ${r.income ? '' : '<p class="muted small">Digite o valor que caiu na conta. O app separa sozinho a parte das contas fixas.</p>'}
+      ${payQuickForm()}
     </section>`;
   } else {
-    const leftCls = r.left < 0 ? 'neg' : 'pos';
+    const sobra = r.expected - r.spent;
+    const leftCls = sobra < 0 ? 'neg' : 'pos';
     let pace = '';
     if (isNow && r.spent > 0) {
       const day = +todayIso().slice(8, 10), dim = daysIn(S.month);
-      if (r.left > 0) pace = `<p class="muted small">Dia ${day} de ${dim} · dá para gastar ${money0(r.left / (dim - day + 1))} por dia até o fim do mês</p>`;
+      if (sobra > 0) pace = `<p class="muted small">Dia ${day} de ${dim} · dá para gastar ${money0(sobra / (dim - day + 1))} por dia até o fim do mês</p>`;
     }
     out += `<section class="card hero">
-      <div class="muted small">Sobra ${isNow ? 'este mês' : 'no mês'}</div>
-      <div class="big ${leftCls}">${money(r.left)}</div>
+      <div class="muted small">${r.expected > r.income + 0.005 ? `Sobra prevista no mês <span class="small">(contando os próximos pagamentos)</span>` : `Sobra ${isNow ? 'este mês' : 'no mês'}`}</div>
+      <button class="big big-btn ${leftCls}" data-act="pay-quick" aria-label="Lançar pagamento recebido">${money(r.expected - r.spent)}<span class="plus-pill">＋ recebi</span></button>
       <div class="hero-row">
-        <button class="stat" data-tab-go="renda"><span class="muted small">Renda</span><b>${money0(r.income)}</b></button>
+        <button class="stat" data-act="pay-quick"><span class="muted small">Renda · ${r.incomes.length} pag.</span><b>${money0(r.income)}</b></button>
         <button class="stat" data-tab-go="gastos"><span class="muted small">Gasto</span><b>${money0(r.spent)}</b></button>
         <div class="stat"><span class="muted small">Guardado</span><b>${money0(r.groups.save.spent)}</b></div>
       </div>
@@ -292,10 +364,12 @@ function renderPainel() {
     </section>`;
   }
 
+  out += payCard();
   if (!r.income && !r.spent) return out + monthChart();
   // Regra 50/30/20
   out += `<section class="card"><div class="card-h"><h3>Divisão ${num(H().pct_need)}/${num(H().pct_want)}/${num(H().pct_save)}</h3>
-    <button class="link small" data-tab-go="ajustes">mudar</button></div>`;
+    <button class="link small" data-tab-go="ajustes">mudar</button></div>
+    ${r.expected > r.income + 0.005 ? `<p class="muted small">Sobre a renda prevista do mês: ${money0(r.expected)} (${money0(r.income)} já recebidos + próximos pagamentos).</p>` : ''}`;
   for (const g of GROUP_KEYS) {
     const x = r.groups[g];
     const over = x.spent > x.budget + 0.005 && x.budget > 0;
@@ -392,31 +466,91 @@ function personChart(r) {
       <span class="small"><b>${money0(x.v)}</b> <span class="muted">${Math.round((x.v / r.spent) * 100)}%</span></span>
       ${bar(x.v, max, 's-person')}
     </button>`).join('')}
-    ${r.incomes.length ? `<p class="muted small">Renda: ${S.data.members.map((m) => `${esc(m.name)} ${money0(r.incomes.find((i) => i.person === m.user_id)?.amount)}`).join(' · ')}</p>` : ''}
+    ${r.incomes.length ? `<p class="muted small">Renda: ${S.data.members.map((m) => `${esc(m.name)} ${money0(r.incomes.filter((i) => i.person === m.user_id).reduce((s, i) => s + num(i.amount), 0))}`).join(' · ')}</p>` : ''}
   </section>`;
 }
 
-function incomeInputs(r) {
-  const prev = computeMonth(addMonths(S.month, -1));
-  return `<form class="income-form" data-form="income">
-    ${S.data.members.map((m) => {
-      const cur = r.incomes.find((i) => i.person === m.user_id);
-      return `<label class="field"><span>${esc(m.name)}${m.user_id === me() ? ' (você)' : ''}</span>
-        <input name="p_${esc(m.user_id)}" inputmode="decimal" placeholder="0,00 €" value="${cur ? String(cur.amount).replace('.', ',') : ''}" autocomplete="off"></label>`;
-    }).join('')}
-    ${S.data.members.length < 2 ? `<p class="muted small">Quando sua esposa entrar com o código (Ajustes), o campo dela aparece aqui.</p>` : ''}
+// Data padrão para lançar algo no mês que está na tela.
+const defaultDate = () => (S.month === monthOf(todayIso()) ? todayIso() : S.month.slice(0, 8) + pad(Math.min(daysIn(S.month), 28)));
+const moneyIn = (v) => (v ? String(round2(num(v))).replace('.', ',') : '');
+const lastOf = (person) => S.data.incomes.filter((i) => i.person === person).sort((a, b) => a.received_on.localeCompare(b.received_on)).pop();
+
+function whoSeg(name, selected, withBoth) {
+  const opts = [...S.data.members.map((m) => [m.user_id, m.user_id === me() ? `${m.name} (eu)` : m.name]), ...(withBoth ? [['both', 'Os dois']] : [])];
+  return `<div class="seg">${opts.map(([id, n]) => `<label><input type="radio" name="${name}" value="${esc(id)}" ${selected === id ? 'checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>`;
+}
+
+// Lançar o pagamento direto no painel: toca no valor, digita, pronto.
+function payQuickForm() {
+  const prev = lastOf(me()) || S.data.incomes[S.data.incomes.length - 1];
+  const reserve = reservePerPay();
+  return `<form data-form="pay" class="pay-quick">
+    <label class="amount"><span>€</span><input name="amount" inputmode="decimal" placeholder="${prev ? moneyIn(prev.amount) : '0,00'}" autocomplete="off" required></label>
+    ${prev ? `<button type="button" class="link small" data-act="pay-same" data-v="${moneyIn(prev.amount)}">Igual ao último (${money(prev.amount)})</button>` : ''}
+    ${S.data.members.length > 1 ? `<div class="field"><span>Quem recebeu</span>${whoSeg('who', me(), false)}</div>` : ''}
     <div class="row">
-      <button class="btn primary" type="submit">Salvar renda</button>
-      ${prev.income && !r.income ? `<button class="btn" type="button" data-act="copy-income">Igual ao mês passado (${money0(prev.income)})</button>` : ''}
+      <label class="field"><span>Data</span><input type="date" name="date" value="${defaultDate()}" required></label>
+      <button class="btn primary grow" type="submit">Salvar</button>
     </div>
+    ${reserve > 0 ? `<p class="muted small">Deste valor, ${money(reserve)} ficam separados para as contas fixas.</p>` : ''}
   </form>`;
+}
+
+// Cartão "Cada pagamento": quanto separar para as contas e quanto sobra livre na semana.
+function payCard() {
+  const bills = activeBills();
+  if (!bills.length) {
+    return `<section class="card"><div class="card-h"><h3>Contas fixas</h3></div>
+      <p class="muted small">Cadastre aluguel, internet, mercado da semana, luz… O app calcula quanto separar de cada pagamento semanal.</p>
+      <button class="btn" data-act="bill-new">＋ Cadastrar conta fixa</button></section>`;
+  }
+  const p = lastPay();
+  const reserve = reservePerPay();
+  let out = `<section class="card"><div class="card-h"><h3>Cada pagamento</h3><button class="link small" data-tab-go="renda">editar contas</button></div>`;
+  if (p) {
+    const w = payWeek(p);
+    out += `<div class="split">
+      <div><span class="muted small">Recebeu ${esc(dayLabel(p.received_on).toLowerCase())}</span><b>${money0(p.amount)}</b></div>
+      <div><span class="muted small">Separar p/ contas</span><b>${money0(w.reserve)}</b></div>
+      <div><span class="muted small">Livre na semana</span><b class="${w.livre < 0 ? 'bad' : 'pos'}">${money0(w.livre)}</b></div>
+    </div>`;
+    if (w.livre < 0) {
+      out += `<p class="bad small">⚠ As contas fixas pedem ${money0(-w.livre)} a mais do que entrou neste pagamento.</p>`;
+    } else {
+      const over = w.free > w.livre + 0.005;
+      out += `<div class="grp"><div class="grp-h"><span class="small">Gasto livre até ${esc(dayLabel(w.end).toLowerCase())}</span>
+          <span class="small"><b>${money0(w.free)}</b> <span class="muted">de ${money0(w.livre)}</span></span></div>
+        ${bar(w.free, w.livre, 's-person', over)}
+        <div class="small right ${over ? 'bad' : 'muted'}">${over ? `⚠ passou ${money0(w.free - w.livre)}` : `ainda pode gastar ${money0(w.left)}`}</div></div>`;
+    }
+  } else {
+    out += `<p class="muted small">De cada pagamento semanal, separe <b>${money(reserve)}</b> para as contas.</p>`;
+  }
+  out += `<details class="tbl"><summary class="small muted">de onde vem os ${money0(reserve)}</summary>
+    ${bills.map((b) => `<div class="kv sub"><span>${esc(b.emoji)} ${esc(b.name)} <span class="muted">${money0(b.amount)} ${EVERY[b.every].unit}</span></span><span>${money(billPerWeek(b))}</span></div>`).join('')}
+  </details></section>`;
+  return out;
 }
 
 function renderRenda() {
   const r = computeMonth(S.month);
-  return `<section class="card"><h3>Renda de ${esc(monthName(S.month))}</h3>
-    <p class="muted small">Salário líquido (o que cai na conta). Extras do mês? Some no valor.</p>
-    ${incomeInputs(r)}
+  const pays = r.incomes.slice().sort((a, b) => b.received_on.localeCompare(a.received_on));
+  const bills = (S.data.bills || []).slice().sort((a, b) => a.sort - b.sort);
+  const reserve = reservePerPay();
+  return `<section class="card"><div class="card-h"><h3>Pagamentos de ${esc(MONTHS[+S.month.slice(5, 7) - 1])}</h3>
+      <button class="btn small" data-act="pay-new">＋ Recebi</button></div>
+    ${pays.length ? pays.map((i) => `<button class="set-row" data-act="pay-edit" data-id="${esc(i.id)}">
+        <span>${esc(dayLabel(i.received_on))}${S.data.members.length > 1 ? ` <span class="muted small">· ${esc(personName(i.person))}</span>` : ''}${i.note ? ` <span class="muted small">· ${esc(i.note)}</span>` : ''}</span>
+        <b>${money(i.amount)}</b></button>`).join('')
+      : '<p class="muted small">Nenhum pagamento lançado neste mês.</p>'}
+    ${pays.length ? `<div class="kv"><span>Total do mês</span><b>${money(r.income)}</b></div>` : ''}
+  </section>
+  <section class="card"><div class="card-h"><h3>Contas fixas</h3><button class="btn small" data-act="bill-new">＋ Nova</button></div>
+    <p class="muted small">O app divide cada conta pelas semanas: aluguel do mês ÷ 4,33, luz de 2 em 2 meses ÷ 8,67, mercado da semana inteiro.</p>
+    ${bills.map((b) => `<button class="set-row ${b.active ? '' : 'archived'}" data-act="bill-edit" data-id="${esc(b.id)}">
+        <span>${esc(b.emoji)} ${esc(b.name)} <span class="muted small">${money0(b.amount)} ${EVERY[b.every].unit}${b.active ? '' : ' · pausada'}</span></span>
+        <span>${money(billPerWeek(b))}<span class="muted small">/sem</span></span></button>`).join('')}
+    ${bills.length ? `<div class="kv"><span>Separar de cada pagamento</span><b>${money(reserve)}</b></div>` : ''}
   </section>
   ${r.income ? `<section class="card"><h3>Orçamento sugerido</h3>
     ${GROUP_KEYS.map((g) => `<div class="kv"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} (${r.groups[g].pct}%)</span><b>${money(r.groups[g].budget)}</b></div>
@@ -539,7 +673,7 @@ function openExpense(e) {
     <div class="row"><button class="btn primary grow" type="submit">${isNew ? 'Salvar gasto' : 'Salvar'}</button>
       ${isNew ? '' : '<button class="btn danger" type="button" data-act="del">Apagar</button>'}</div>
   </form>`);
-  if (isNew) setTimeout(() => $('#sheet [name=amount]')?.focus(), 60);
+  if (isNew) focusAmount();
 }
 
 function openCategory(c) {
@@ -556,6 +690,44 @@ function openCategory(c) {
     <button class="btn primary" type="submit">Salvar</button>
   </form>`);
 }
+
+function openPay(i) {
+  const isNew = !i;
+  openSheet(`<form data-form="pay" data-id="${esc(i?.id || '')}">
+    <div class="sheet-h"><h3>${isNew ? 'Recebi o pagamento' : 'Editar pagamento'}</h3><button type="button" class="icon-btn" data-act="close" aria-label="Fechar">✕</button></div>
+    <label class="amount"><span>€</span><input name="amount" inputmode="decimal" placeholder="0,00" required autocomplete="off" value="${moneyIn(i?.amount)}"></label>
+    ${S.data.members.length > 1 ? `<div class="field"><span>Quem recebeu</span>${whoSeg('who', i?.person || me(), false)}</div>` : ''}
+    <div class="row">
+      <label class="field"><span>Data</span><input type="date" name="date" value="${i?.received_on || defaultDate()}" required></label>
+      <label class="field grow"><span>Nota (opcional)</span><input name="note" maxlength="60" value="${esc(i?.note || '')}" placeholder="ex.: hora extra"></label>
+    </div>
+    <div class="row"><button class="btn primary grow" type="submit">Salvar</button>
+      ${isNew ? '' : '<button class="btn danger" type="button" data-act="pay-del">Apagar</button>'}</div>
+  </form>`);
+  focusAmount();
+}
+
+function openBill(b) {
+  const isNew = !b;
+  const cats = activeCats();
+  openSheet(`<form data-form="bill" data-id="${esc(b?.id || '')}">
+    <div class="sheet-h"><h3>${isNew ? 'Nova conta fixa' : 'Editar conta fixa'}</h3><button type="button" class="icon-btn" data-act="close" aria-label="Fechar">✕</button></div>
+    <div class="row">
+      <label class="field" style="width:5rem"><span>Ícone</span><input name="emoji" value="${esc(b?.emoji || '🧾')}" maxlength="4" class="center"></label>
+      <label class="field grow"><span>Nome</span><input name="name" value="${esc(b?.name || '')}" required maxlength="40" placeholder="ex.: Aluguel"></label>
+    </div>
+    <label class="field"><span>Valor da conta</span><input name="amount" inputmode="decimal" value="${moneyIn(b?.amount)}" required placeholder="0,00 €" autocomplete="off"></label>
+    <div class="field"><span>Paga</span><div class="seg">${EVERY_KEYS.map((k) => `<label><input type="radio" name="every" value="${k}" ${(b?.every || 'month') === k ? 'checked' : ''}><span>${EVERY[k].label}</span></label>`).join('')}</div></div>
+    <label class="field"><span>Categoria dos gastos (para não contar como gasto livre)</span>
+      <select name="cat"><option value="">—</option>${cats.map((c) => `<option value="${esc(c.id)}" ${b?.category_id === c.id ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('')}</select></label>
+    ${isNew ? '' : `<label class="check"><input type="checkbox" name="paused" ${b.active ? '' : 'checked'}> Pausar (não separar dinheiro para ela por enquanto)</label>`}
+    <div class="row"><button class="btn primary grow" type="submit">Salvar</button>
+      ${isNew ? '' : '<button class="btn danger" type="button" data-act="bill-del">Apagar</button>'}</div>
+  </form>`);
+}
+
+// Foco no mesmo toque, para o teclado do celular abrir.
+function focusAmount() { $('#sheet [name=amount], #main .pay-quick [name=amount]')?.focus(); }
 
 // ── Ações ────────────────────────────────────────────────────────────────
 let toastTimer;
@@ -578,17 +750,28 @@ async function refresh() {
   } catch (e) { fail(e); }
 }
 
-async function saveIncomes(form) {
-  const rows = [];
-  for (const m of S.data.members) {
-    const raw = form.elements['p_' + m.user_id]?.value ?? '';
-    const v = raw.trim() === '' ? 0 : parseMoney(raw);
-    if (isNaN(v) || v < 0) { toast(`Valor inválido para ${m.name}`); return; }
-    rows.push({ household_id: H().id, month: S.month, person: m.user_id, amount: v });
-  }
-  for (const r of rows) await S.store.saveIncome(r);
-  toast('Renda salva');
+async function savePay(form) {
+  const amount = parseMoney(form.amount.value);
+  if (!(amount > 0)) { toast('Digite o valor recebido'); form.amount.focus(); return; }
+  const id = form.dataset.id;
+  const row = { amount, person: form.who?.value || me(), received_on: form.date.value };
+  if (form.note) row.note = form.note.value.trim();
+  if (id) row.id = id; else row.household_id = H().id;
+  const saved = await S.store.saveIncome(row);
+  S.payQuick = false;
+  closeSheet();
+  if (monthOf(row.received_on) !== S.month) S.month = monthOf(row.received_on);
+  const reserve = reservePerPay();
+  if (id) toast('Pagamento atualizado');
+  else if (reserve > 0) toast(`Separe ${money0(reserve)} para as contas · livre ${money0(amount - reserve)}`, async () => { await S.store.deleteIncome(saved.id); await refresh(); });
+  else toast(`${money(amount)} recebido`, async () => { await S.store.deleteIncome(saved.id); await refresh(); });
   await refresh();
+}
+
+async function confirmTap(el) {
+  if (el.classList.contains('confirm')) return true;
+  el.classList.add('confirm'); el.textContent = 'Toque de novo';
+  return false;
 }
 
 function csv(rows) {
@@ -640,10 +823,23 @@ document.addEventListener('click', async (ev) => {
     else if (act === 'person-filter') { S.filterPerson = el.dataset.id; S.filterCat = ''; S.tab = 'gastos'; render(); scrollTo(0, 0); }
     else if (act === 'fperson') { S.filterPerson = el.dataset.id; render(); }
     else if (act === 'fcat-clear') { S.filterCat = ''; render(); }
-    else if (act === 'copy-income') {
-      const prev = S.data.incomes.filter((i) => i.month === addMonths(S.month, -1));
-      for (const p of prev) await S.store.saveIncome({ household_id: H().id, month: S.month, person: p.person, amount: num(p.amount) });
-      toast('Renda copiada do mês passado'); await refresh();
+    else if (act === 'pay-quick') { S.payQuick = true; render(); focusAmount(); }
+    else if (act === 'pay-cancel') { S.payQuick = false; render(); }
+    else if (act === 'pay-same') { const f = el.closest('form'); f.amount.value = el.dataset.v; f.amount.focus(); }
+    else if (act === 'pay-new') openPay(null);
+    else if (act === 'pay-edit') openPay(S.data.incomes.find((i) => i.id === el.dataset.id));
+    else if (act === 'pay-del') {
+      if (!(await confirmTap(el))) return;
+      const id = $('#sheet form').dataset.id;
+      const { id: _i, created_at: _c, ...old } = S.data.incomes.find((i) => i.id === id);
+      await S.store.deleteIncome(id); closeSheet(); await refresh();
+      toast('Pagamento apagado', async () => { await S.store.saveIncome(old); await refresh(); });
+    }
+    else if (act === 'bill-new') openBill(null);
+    else if (act === 'bill-edit') openBill(S.data.bills.find((b) => b.id === el.dataset.id));
+    else if (act === 'bill-del') {
+      if (!(await confirmTap(el))) return;
+      await S.store.deleteBill($('#sheet form').dataset.id); closeSheet(); toast('Conta apagada'); await refresh();
     }
     else if (act === 'pct-default') { await S.store.updateHousehold(H().id, { pct_need: 50, pct_want: 30, pct_save: 20 }); toast('Regra 50/30/20'); await refresh(); }
     else if (act === 'cat-new') openCategory(null);
@@ -656,7 +852,8 @@ document.addEventListener('click', async (ev) => {
     else if (act === 'csv') download(`gastos-${S.month.slice(0, 7)}.csv`, csv(expenseRows(computeMonth(S.month).exps)));
     else if (act === 'csv-all') {
       download('gastos-todos.csv', csv(expenseRows(S.data.expenses)));
-      const inc = [['Mês', 'Pessoa', 'Renda'], ...S.data.incomes.map((i) => [i.month.slice(0, 7), personName(i.person), String(i.amount).replace('.', ',')])];
+      const inc = [['Data', 'Pessoa', 'Valor', 'Nota'], ...S.data.incomes.slice().sort((a, b) => a.received_on.localeCompare(b.received_on))
+        .map((i) => [i.received_on, personName(i.person), String(i.amount).replace('.', ','), i.note || ''])];
       setTimeout(() => download('renda-todos.csv', csv(inc)), 400);
     }
     else if (act === 'logout') { await S.store.signOut(); S.data = null; renderLogin(); }
@@ -671,7 +868,18 @@ document.addEventListener('submit', async (ev) => {
   const btn = form.querySelector('[type=submit]');
   if (btn) btn.disabled = true;
   try {
-    if (kind === 'income') await saveIncomes(form);
+    if (kind === 'pay') await savePay(form);
+    else if (kind === 'bill') {
+      const amount = parseMoney(form.amount.value);
+      if (!(amount > 0)) { toast('Digite o valor da conta'); form.amount.focus(); return; }
+      const id = form.dataset.id;
+      const row = { name: form.name.value.trim(), emoji: form.emoji.value.trim(), amount, every: form.every.value,
+        category_id: form.cat.value || null, active: !form.paused?.checked };
+      if (id) row.id = id;
+      else { row.household_id = H().id; row.sort = Math.max(0, ...(S.data.bills || []).map((b) => b.sort)) + 1; }
+      await S.store.saveBill(row);
+      closeSheet(); toast(`Conta salva · ${money(amount * EVERY[row.every].perWeek)} por semana`); await refresh();
+    }
     else if (kind === 'expense') {
       const amount = parseMoney(form.amount.value);
       if (!(amount > 0)) { toast('Digite um valor'); form.amount.focus(); return; }

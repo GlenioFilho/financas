@@ -41,17 +41,33 @@ create table if not exists categories (
 );
 create index if not exists categories_household on categories(household_id);
 
--- Renda: um valor por pessoa por mês (month = dia 1 do mês).
+-- Renda: cada pagamento recebido (ex.: o salário de toda semana).
 create table if not exists incomes (
   id           uuid primary key default gen_random_uuid(),
   household_id uuid not null references households(id) on delete cascade,
-  month        date not null check (extract(day from month) = 1),
   person       uuid not null references auth.users(id) on delete cascade,
-  amount       numeric(12,2) not null check (amount >= 0),
+  received_on  date not null default current_date,
+  amount       numeric(12,2) not null check (amount > 0),
   note         text not null default '',
-  updated_at   timestamptz not null default now(),
-  unique (household_id, month, person)
+  created_at   timestamptz not null default now()
 );
+create index if not exists incomes_household_date on incomes(household_id, received_on);
+
+-- Contas fixas: o app separa de cada pagamento semanal a parte delas
+-- (semanal = inteira, mensal × 12/52, a cada 2 meses × 6/52).
+create table if not exists bills (
+  id           uuid primary key default gen_random_uuid(),
+  household_id uuid not null references households(id) on delete cascade,
+  name         text not null,
+  emoji        text not null default '',
+  amount       numeric(12,2) not null check (amount > 0),
+  every        text not null check (every in ('week','month','2months')),
+  category_id  uuid references categories(id) on delete set null,  -- gastos dessa categoria saem da reserva
+  active       boolean not null default true,
+  sort         int not null default 0,
+  created_at   timestamptz not null default now()
+);
+create index if not exists bills_household on bills(household_id);
 
 create table if not exists expenses (
   id           uuid primary key default gen_random_uuid(),
@@ -132,6 +148,7 @@ alter table members    enable row level security;
 alter table categories enable row level security;
 alter table incomes    enable row level security;
 alter table expenses   enable row level security;
+alter table bills      enable row level security;
 
 drop policy if exists "household read"   on households;
 drop policy if exists "household update" on households;
@@ -147,7 +164,7 @@ create policy "members rename self" on members for update
 do $$
 declare t text;
 begin
-  foreach t in array array['categories','incomes','expenses'] loop
+  foreach t in array array['categories','incomes','expenses','bills'] loop
     execute format('drop policy if exists "member all" on %I', t);
     execute format('create policy "member all" on %I for all using (is_member(household_id)) with check (is_member(household_id))', t);
   end loop;
@@ -162,7 +179,6 @@ begin
   if p is not null and not exists (select 1 from members where household_id = new.household_id and user_id = p) then
     raise exception 'Pessoa não pertence a esta casa';
   end if;
-  if tg_table_name = 'incomes' then new.updated_at := now(); end if;
   return new;
 end $$;
 
@@ -177,7 +193,7 @@ create trigger expenses_person before insert or update on expenses
 do $$
 declare t text;
 begin
-  foreach t in array array['households','members','categories','incomes','expenses'] loop
+  foreach t in array array['households','members','categories','incomes','expenses','bills'] loop
     if not exists (select 1 from pg_publication_tables
                    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table %I', t);
