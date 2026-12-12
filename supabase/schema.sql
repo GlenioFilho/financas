@@ -175,7 +175,8 @@ create or replace function check_person() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare p uuid;
 begin
-  p := case when tg_table_name = 'incomes' then new.person else new.spent_by end;
+  -- Em comandos separados: cada tabela só tem uma das duas colunas.
+  if tg_table_name = 'incomes' then p := new.person; else p := new.spent_by; end if;
   if p is not null and not exists (select 1 from members where household_id = new.household_id and user_id = p) then
     raise exception 'Pessoa não pertence a esta casa';
   end if;
