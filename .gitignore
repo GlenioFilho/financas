@@ -1,0 +1,8 @@
+# Nunca publique chaves secretas nem dados reais.
+.env
+*.env
+*.key
+*.csv
+*.xlsx
+secrets/
+node_modules/
