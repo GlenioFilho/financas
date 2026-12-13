@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -97,6 +97,8 @@ async function supaStore() {
       return !!data.session;
     },
     async signOut() { await sb.auth.signOut(); },
+    async savePush(row) { ok(await sb.from('push_subscriptions').upsert(row)); },
+    async deletePush(endpoint) { ok(await sb.from('push_subscriptions').delete().eq('endpoint', endpoint)); },
     async load() {
       const mem = ok(await sb.from('members').select('household_id').eq('user_id', uid).maybeSingle());
       if (!mem) return null;
@@ -653,11 +655,62 @@ function renderGastos() {
   return out;
 }
 
+// ── Avisos no celular (contas a vencer) ───────────────────────────────────
+const PUSH_FN = SUPABASE_URL ? SUPABASE_URL + '/functions/v1/lembretes' : '';
+const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const b64ToBytes = (b64) => Uint8Array.from(atob((b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function pushSub() { const reg = await navigator.serviceWorker?.getRegistration(); return reg?.pushManager ? reg.pushManager.getSubscription() : null; }
+// 'demo' | 'needs-install' | 'unsupported' | 'blocked' | 'on' | 'off'
+async function pushStatus() {
+  if (S.store.demo) return 'demo';
+  if (isIos() && !isInstalled()) return 'needs-install';
+  if (!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'denied') return 'blocked';
+  if (Notification.permission !== 'granted') return 'off';
+  return (await pushSub()) ? 'on' : 'off';
+}
+async function enablePush() {
+  // O iPhone só pergunta se o pedido vier direto do toque: este tem que ser o primeiro await.
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('Os avisos não foram permitidos neste celular.');
+  const reg = await navigator.serviceWorker.ready;
+  const { publicKey } = await (await fetch(PUSH_FN)).json();
+  const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) }));
+  const { endpoint, keys } = sub.toJSON();
+  try { await S.store.savePush({ endpoint, household_id: H().id, p256dh: keys.p256dh, auth: keys.auth }); }
+  catch (e) { await sub.unsubscribe(); throw e; }
+  await fetch(PUSH_FN, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ test: endpoint }) }).catch(() => {});
+}
+async function disablePush() {
+  const sub = await pushSub();
+  if (!sub) return;
+  await S.store.deletePush(sub.endpoint).catch(() => {});
+  await sub.unsubscribe();
+}
+async function renderPushBox() {
+  const box = $('#pushBox');
+  if (!box) return;
+  const st = await pushStatus();
+  const msg = {
+    demo: 'Os avisos funcionam só na versão online.',
+    'needs-install': 'No iPhone, primeiro adicione o app à Tela de Início (Compartilhar → Adicionar à Tela de Início) e abra por lá.',
+    unsupported: 'Este navegador não recebe avisos. No Android use o Chrome; no iPhone, o app instalado na Tela de Início.',
+    blocked: 'Os avisos foram bloqueados. Libere nas configurações do celular (Notificações) e volte aqui.',
+    on: '✓ Ligados neste celular. Avisamos 3 dias antes, na véspera e no dia de cada conta a pagar.',
+    off: 'Receba um aviso 3 dias antes, na véspera e no dia de cada conta a pagar.',
+  }[st];
+  box.innerHTML = `<p class="small ${st === 'on' ? 'pos' : 'muted'}">${msg}</p>
+    ${st === 'off' ? '<button class="btn primary" data-act="push-on">🔔 Ativar avisos neste celular</button>' : ''}
+    ${st === 'on' ? '<div class="row"><button class="btn" data-act="push-test">Enviar um teste</button><button class="btn" data-act="push-off">Desligar</button></div>' : ''}`;
+}
+
 function renderAjustes() {
   const h = H();
   const meM = member(me());
   const cats = S.data.categories.slice().sort((a, b) => a.sort - b.sort);
-  return `<section class="card"><h3>Salário normal da semana</h3>
+  setTimeout(renderPushBox, 0);
+  return `<section class="card"><h3>🔔 Avisos de contas</h3><div id="pushBox"><p class="muted small">…</p></div></section>
+  <section class="card"><h3>Salário normal da semana</h3>
     <p class="muted small">O app usa este valor para prever as próximas semanas do mês. Semana com hora extra? Lance o valor real quando receber.</p>
     <form data-form="usual" class="row">
       <label class="amount grow"><span>€</span><input name="amount" inputmode="decimal" value="${moneyIn(h.usual_pay)}" placeholder="0,00" autocomplete="off"></label>
@@ -942,7 +995,18 @@ document.addEventListener('click', async (ev) => {
         .map((i) => [i.received_on, personName(i.person), String(i.amount).replace('.', ','), i.note || ''])];
       setTimeout(() => download('renda-todos.csv', csv(inc)), 400);
     }
-    else if (act === 'logout') { await S.store.signOut(); S.data = null; renderLogin(); }
+    else if (act === 'push-on') {
+      el.disabled = true;
+      try { await enablePush(); toast('Avisos ligados — chegou um teste?'); } catch (e) { fail(e); }
+      renderPushBox();
+    }
+    else if (act === 'push-off') { await disablePush(); toast('Avisos desligados neste celular'); renderPushBox(); }
+    else if (act === 'push-test') {
+      const sub = await pushSub();
+      if (sub) await fetch(PUSH_FN, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ test: sub.endpoint }) });
+      toast('Teste enviado');
+    }
+    else if (act === 'logout') { if (!S.store.demo) await disablePush().catch(() => {}); await S.store.signOut(); S.data = null; renderLogin(); }
   } catch (e) { fail(e); }
 });
 

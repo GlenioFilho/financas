@@ -20,7 +20,7 @@ aparelho), útil para ver como fica.
 ### 1. Supabase
 1. Crie uma conta / projeto novo em <https://supabase.com> (região: Europe West — Ireland).
    Use um projeto **separado** do da M6.
-2. **SQL Editor → New query**, cole `supabase/schema.sql` inteiro e clique **Run**. Projeto já criado antes da v4? Rode também `supabase/002_due_dates.sql` `supabase/003_yearly_bills.sql` e `supabase/004_usual_pay.sql`.
+2. **SQL Editor → New query**, cole `supabase/schema.sql` inteiro e clique **Run**. Projeto já criado antes da v4? Rode também `supabase/002_due_dates.sql` `003_yearly_bills.sql`, `004_usual_pay.sql` e `005_push_reminders.sql`.
 3. **Project Settings → API** (ou o botão **Connect**): copie a **Project URL** e a
    **anon / publishable key** para `public/config.js`.
    **Nunca** use a `service_role` / secret key no app.
@@ -80,3 +80,12 @@ e abra <http://localhost:8090>.
 ## Mudanças
 A cada mudança em `app.js` / `styles.css`, aumente o `?v=` em `index.html`, a
 `APP_VERSION` em `app.js` e o `CACHE` / `SHELL` em `sw.js`.
+
+## Avisos de contas (notificações)
+- Edge Function **lembretes** (`supabase/functions/lembretes/index.ts`): cole o arquivo em
+  Edge Functions → Deploy a new function → nome `lembretes`, e **desligue "Verify JWT"** em Settings.
+  Não precisa de segredo: as chaves VAPID são criadas pela própria função em `push_config`
+  (tabela que só o servidor lê).
+- `005_push_reminders.sql` cria as tabelas e o pg_cron (07–12h UTC; a função só manda depois
+  das 9h de Dublin): 3 dias antes, véspera, no dia e, se atrasar, uma vez por dia.
+- Cada pessoa liga em **Ajustes → Avisos de contas**. No iPhone, só com o app na Tela de Início.
