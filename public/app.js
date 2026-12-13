@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -352,36 +352,23 @@ function bar(value, max, cls = '', over = false) {
 function renderPainel() {
   const r = computeMonth(S.month);
   const isNow = S.month === monthOf(todayIso());
+  const p = isNow ? lastPay() : null;
+  const weekOver = p && todayIso() > addDays(p.received_on, 6);
   let out = '';
-  if (!r.income || S.payQuick) {
-    out += `<section class="card hero ${r.income ? '' : 'empty'}">
-      <div class="card-h"><h2>${r.income ? 'Recebi o pagamento' : 'Quanto você recebeu esta semana?'}</h2>${S.payQuick ? '<button class="link small" type="button" data-act="pay-cancel">Cancelar</button>' : ''}</div>
-      ${r.income ? '' : '<p class="muted small">Digite o valor que caiu na conta. O app separa sozinho a parte das contas fixas.</p>'}
+  if (isNow && (S.payQuick || !p || weekOver)) {
+    const title = S.payQuick ? 'Recebi o pagamento' : p ? 'Já recebeu o pagamento desta semana?' : 'Quanto você recebeu esta semana?';
+    out += `<section class="card hero">
+      <div class="card-h"><h2>${title}</h2>${S.payQuick ? '<button class="link small" type="button" data-act="pay-cancel">Cancelar</button>' : ''}</div>
+      ${S.payQuick ? '' : '<p class="muted small">Digite o valor que caiu na conta. O app separa sozinho a parte das contas fixas e mostra quanto fica livre na semana.</p>'}
       ${payQuickForm()}
     </section>`;
-  } else {
-    const sobra = r.expected - r.spent;
-    const leftCls = sobra < 0 ? 'neg' : 'pos';
-    let pace = '';
-    if (isNow && r.spent > 0) {
-      const day = +todayIso().slice(8, 10), dim = daysIn(S.month);
-      if (sobra > 0) pace = `<p class="muted small">Dia ${day} de ${dim} · dá para gastar ${money0(sobra / (dim - day + 1))} por dia até o fim do mês</p>`;
-    }
-    out += `<section class="card hero">
-      <div class="muted small">${r.expected > r.income + 0.005 ? `Sobra prevista no mês <span class="small">(contando os próximos pagamentos)</span>` : `Sobra ${isNow ? 'este mês' : 'no mês'}`}</div>
-      <button class="big big-btn ${leftCls}" data-act="pay-quick" aria-label="Lançar pagamento recebido">${money(r.expected - r.spent)}<span class="plus-pill">＋ recebi</span></button>
-      <div class="hero-row">
-        <button class="stat" data-act="pay-quick"><span class="muted small">Renda · ${r.incomes.length} pag.</span><b>${money0(r.income)}</b></button>
-        <button class="stat" data-tab-go="gastos"><span class="muted small">Gasto</span><b>${money0(r.spent)}</b></button>
-        <div class="stat"><span class="muted small">Guardado</span><b>${money0(r.groups.save.spent)}</b></div>
-      </div>
-      ${pace}
-    </section>`;
-  }
+  } else if (p) out += weekHero(p);
 
   out += dueCard();
-  out += payCard();
-  if (!r.income && !r.spent) return out + monthChart();
+  out += monthCard(r, isNow);
+  if (!r.income && !r.spent) return out;
+  out += `<details class="more"><summary>Mais detalhes do mês (50/30/20, categorias, gráficos)</summary>`;
+  // Regra 50/30/20
   // Regra 50/30/20
   out += `<section class="card"><div class="card-h"><h3>Divisão ${num(H().pct_need)}/${num(H().pct_want)}/${num(H().pct_save)}</h3>
     <button class="link small" data-tab-go="ajustes">mudar</button></div>
@@ -422,7 +409,7 @@ function renderPainel() {
 
   out += monthChart();
   out += personChart(r);
-  return out;
+  return out + '</details>';
 }
 
 // Gráfico de barras agrupadas: renda × gasto nos últimos 6 meses.
@@ -530,40 +517,54 @@ function dueCard() {
   </section>`;
 }
 
-// Cartão "Cada pagamento": quanto separar para as contas e quanto sobra livre na semana.
-function payCard() {
+// Destaque do Painel: quanto ainda dá para gastar nesta semana de pagamento.
+function weekHero(p) {
+  const w = payWeek(p);
   const bills = activeBills();
-  if (!bills.length) {
-    return `<section class="card"><div class="card-h"><h3>Contas fixas</h3></div>
-      <p class="muted small">Cadastre aluguel, internet, mercado da semana, luz… O app calcula quanto separar de cada pagamento semanal.</p>
-      <button class="btn" data-act="bill-new">＋ Cadastrar conta fixa</button></section>`;
+  const over = w.free > w.livre + 0.005;
+  return `<section class="card hero">
+    <div class="muted small">Livre para gastar até ${esc(dayLabel(w.end).toLowerCase())}</div>
+    <div class="big ${w.left < 0 ? 'neg' : 'pos'}">${money(w.left)}</div>
+    ${w.livre > 0 ? bar(w.free, w.livre, 's-person', over) : ''}
+    <p class="small ${over || w.livre < 0 ? 'bad' : 'muted'}">${w.livre < 0
+      ? `⚠ As contas fixas pedem ${money0(-w.livre)} a mais do que entrou neste pagamento.`
+      : over ? `⚠ Passou ${money0(w.free - w.livre)} do livre desta semana.`
+      : `Já gastou ${money0(w.free)} de ${money0(w.livre)} livres nesta semana.`}</p>
+    <details class="tbl"><summary class="small muted">Como chega nesse valor</summary>
+      <div class="kv sub"><span>Recebeu ${esc(dayLabel(p.received_on).toLowerCase())}</span><span>${money(p.amount)}</span></div>
+      <div class="kv sub"><span>Separado para as contas fixas</span><span>− ${money(w.reserve)}</span></div>
+      ${bills.map((b) => `<div class="kv sub muted small"><span>&nbsp;&nbsp;${esc(b.emoji)} ${esc(b.name)} · ${money0(b.amount)} ${EVERY[b.every].unit}</span><span>${money(billPerWeek(b))}</span></div>`).join('')}
+      <div class="kv sub"><span>Gasto no dia a dia desde então</span><span>− ${money(w.free)}</span></div>
+      <div class="kv"><b>Livre</b><b>${money(w.left)}</b></div>
+    </details>
+    ${bills.length ? '' : '<button class="btn" data-act="bill-new">＋ Cadastrar contas fixas (aluguel, luz…)</button>'}
+    <button class="link small" data-act="pay-quick">＋ lançar outro pagamento</button>
+  </section>`;
+}
+
+// O mês em poucas linhas: entrou, contas fixas, dia a dia, quanto deve sobrar.
+function monthCard(r, isNow) {
+  const billCats = new Set(activeBills().map((b) => b.category_id).filter(Boolean));
+  const daily = r.exps.filter((e) => !billCats.has(e.category_id)).reduce((s, e) => s + num(e.amount), 0);
+  const name = MONTHS[+S.month.slice(5, 7) - 1];
+  const title = name.charAt(0).toUpperCase() + name.slice(1);
+  if (!isNow) {
+    const left = r.income - r.spent;
+    return `<section class="card"><h3>${title}</h3>
+      <div class="kv"><span>Entrou</span><span>${money(r.income)}</span></div>
+      <div class="kv"><span>Contas fixas pagas</span><span>− ${money(r.spent - daily)}</span></div>
+      <div class="kv"><span>Gastos do dia a dia</span><span>− ${money(daily)}</span></div>
+      <div class="kv total"><b>Sobrou</b><b class="${left < 0 ? 'bad' : 'pos'}">${money(left)}</b></div></section>`;
   }
-  const p = lastPay();
-  const reserve = reservePerPay();
-  let out = `<section class="card"><div class="card-h"><h3>Cada pagamento</h3><button class="link small" data-tab-go="renda">editar contas</button></div>`;
-  if (p) {
-    const w = payWeek(p);
-    out += `<div class="split">
-      <div><span class="muted small">Recebeu ${esc(dayLabel(p.received_on).toLowerCase())}</span><b>${money0(p.amount)}</b></div>
-      <div><span class="muted small">Separar p/ contas</span><b>${money0(w.reserve)}</b></div>
-      <div><span class="muted small">Livre na semana</span><b class="${w.livre < 0 ? 'bad' : 'pos'}">${money0(w.livre)}</b></div>
-    </div>`;
-    if (w.livre < 0) {
-      out += `<p class="bad small">⚠ As contas fixas pedem ${money0(-w.livre)} a mais do que entrou neste pagamento.</p>`;
-    } else {
-      const over = w.free > w.livre + 0.005;
-      out += `<div class="grp"><div class="grp-h"><span class="small">Gasto livre até ${esc(dayLabel(w.end).toLowerCase())}</span>
-          <span class="small"><b>${money0(w.free)}</b> <span class="muted">de ${money0(w.livre)}</span></span></div>
-        ${bar(w.free, w.livre, 's-person', over)}
-        <div class="small right ${over ? 'bad' : 'muted'}">${over ? `⚠ passou ${money0(w.free - w.livre)}` : `ainda pode gastar ${money0(w.left)}`}</div></div>`;
-    }
-  } else {
-    out += `<p class="muted small">De cada pagamento semanal, separe <b>${money(reserve)}</b> para as contas.</p>`;
-  }
-  out += `<details class="tbl"><summary class="small muted">de onde vem os ${money0(reserve)}</summary>
-    ${bills.map((b) => `<div class="kv sub"><span>${esc(b.emoji)} ${esc(b.name)} <span class="muted">${money0(b.amount)} ${EVERY[b.every].unit}</span></span><span>${money(billPerWeek(b))}</span></div>`).join('')}
-  </details></section>`;
-  return out;
+  const fixed = (reservePerPay() * 52) / 12;
+  const left = r.expected - fixed - daily;
+  return `<section class="card"><h3>${title}</h3>
+    <div class="kv"><span>Já entrou <span class="muted small">· ${r.incomes.length} pag.</span></span><span>${money(r.income)}</span></div>
+    ${r.expected > r.income + 0.005 ? `<div class="kv"><span>Ainda vai entrar <span class="muted small">· previsão</span></span><span>${money(r.expected - r.income)}</span></div>` : ''}
+    <div class="kv"><span>Contas fixas do mês <span class="muted small">· média</span></span><span>− ${money(fixed)}</span></div>
+    <button class="kv link-row" data-tab-go="gastos"><span>Gastos do dia a dia</span><span>− ${money(daily)}</span></button>
+    <div class="kv total"><b>Deve sobrar no fim do mês</b><b class="${left < 0 ? 'bad' : 'pos'}">${money(left)}</b></div>
+  </section>`;
 }
 
 function renderRenda() {

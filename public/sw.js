@@ -1,7 +1,7 @@
 // Service worker mínimo: permite instalar o app e abre a casca sem internet.
 // Sempre tenta a rede primeiro (dados e versão nova), cache só de reserva.
-const CACHE = 'financas-v6';
-const SHELL = ['./', 'index.html', 'styles.css?v=6', 'app.js?v=6', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
+const CACHE = 'financas-v7';
+const SHELL = ['./', 'index.html', 'styles.css?v=7', 'app.js?v=7', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

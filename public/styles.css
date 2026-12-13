@@ -277,3 +277,13 @@ main { max-width: 560px; margin: 0 auto; padding: 12px; }
 .due-row:first-of-type { border-top: 0; }
 .due-info { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .due-box { border: 1px dashed var(--line, rgba(127,127,127,.35)); border-radius: 12px; padding: .7rem; margin: .6rem 0; }
+
+/* Painel simples (v7) */
+.kv.total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+.link-row { width: 100%; background: none; border: 0; color: inherit; font: inherit; padding-left: 0; padding-right: 0; cursor: pointer; text-align: left; }
+details.more { margin: 12px 0 24px; }
+details.more > summary { cursor: pointer; padding: 12px 4px; color: var(--muted); font-size: .9rem; list-style: none; text-align: center; }
+details.more > summary::before { content: '▸ '; }
+details.more[open] > summary::before { content: '▾ '; }
+.hero .big.pos { color: var(--good); } .hero .big.neg { color: var(--bad); }
+.hero .link { display: block; margin: 8px auto 0; }
