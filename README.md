@@ -20,7 +20,7 @@ aparelho), útil para ver como fica.
 ### 1. Supabase
 1. Crie uma conta / projeto novo em <https://supabase.com> (região: Europe West — Ireland).
    Use um projeto **separado** do da M6.
-2. **SQL Editor → New query**, cole `supabase/schema.sql` inteiro e clique **Run**. Projeto já criado antes da v4? Rode também `supabase/002_due_dates.sql` `003_yearly_bills.sql`, `004_usual_pay.sql`, `005_push_reminders.sql` e `006_repeat_due.sql`.
+2. **SQL Editor → New query**, cole `supabase/schema.sql` inteiro e clique **Run**. Projeto já criado antes da v4? Rode também `supabase/002_due_dates.sql` `003_yearly_bills.sql`, `004_usual_pay.sql`, `005_push_reminders.sql` , `006_repeat_due.sql` e `007_cleanup.sql` (limpeza noturna, mantém o banco pequeno).
 3. **Project Settings → API** (ou o botão **Connect**): copie a **Project URL** e a
    **anon / publishable key** para `public/config.js`.
    **Nunca** use a `service_role` / secret key no app.
