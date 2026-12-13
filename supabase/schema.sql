@@ -68,6 +68,7 @@ create table if not exists bills (
   sort         int not null default 0,
   due_on       date,                                   -- próximo vencimento (conta que já chegou)
   due_amount   numeric(12,2) check (due_amount is null or due_amount > 0),
+  due_repeat   boolean not null default false,              -- depois de paga, vence de novo no próximo período
   created_at   timestamptz not null default now()
 );
 create index if not exists bills_household on bills(household_id);

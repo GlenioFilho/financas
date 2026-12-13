@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 9;
+const APP_VERSION = 10;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -42,6 +42,13 @@ const monthOf = (dateStr) => dateStr.slice(0, 7) + '-01';
 const addMonths = (m, k) => { const d = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + k, 1); return iso(d); };
 const monthName = (m) => `${MONTHS[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
 const monShort = (m) => MON[+m.slice(5, 7) - 1];
+// Próximo vencimento de uma conta que se repete, mantendo o dia (31 → último dia do mês).
+function nextDue(d, every) {
+  if (every === 'week') return addDays(d, 7);
+  const k = { month: 1, '2months': 2, year: 12 }[every] || 1;
+  const m = addMonths(d.slice(0, 7) + '-01', k);
+  return m.slice(0, 8) + String(Math.min(+d.slice(8, 10), daysIn(m))).padStart(2, '0');
+}
 const daysIn = (m) => new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate();
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Math.random().toString(36).slice(2) + Date.now());
 
@@ -232,7 +239,7 @@ function seedDemo() {
     household: { id: h, name: 'Nossa casa', invite_code: 'DEMO12', pct_need: 50, pct_want: 30, pct_save: 20 },
     members: [{ household_id: h, user_id: 'u1', name: 'Você' }, { household_id: h, user_id: 'u2', name: 'Esposa' }],
     categories: cats, incomes, expenses,
-    bills: [bill('Aluguel', '🏠', 1100, 'month', 0, 1), bill('Internet', '🌐', 40, 'month', 2, 2),
+    bills: [{ ...bill('Aluguel', '🏠', 1100, 'month', 0, 1), due_on: todayIso().slice(0, 8) + '15', due_repeat: true }, bill('Internet', '🌐', 40, 'month', 2, 2),
       bill('Mercado', '🛒', 120, 'week', 1, 3), { ...bill('Luz', '💡', 180, '2months', 2, 4), due_on: addDays(todayIso(), 8), due_amount: 210 }],
   };
 }
@@ -847,6 +854,7 @@ function openBill(b) {
         <label class="field grow"><span>Valor desta conta</span><input name="due_amount" inputmode="decimal" value="${moneyIn(b?.due_amount)}" placeholder="0,00 €" autocomplete="off"></label>
         <label class="field grow"><span>Vence em</span><input type="date" name="due_on" value="${b?.due_on || ''}"></label>
       </div>
+      <label class="check"><input type="checkbox" name="due_repeat" ${b?.due_repeat ? 'checked' : ''}> Repetir: depois de paga, vence de novo no mesmo dia do próximo período (aluguel, assinaturas)</label>
       <p class="muted small">Aparece no Painel em "Contas a pagar" até você tocar em ✓ Paguei.</p></div>
     ${isNew ? '' : `<label class="check"><input type="checkbox" name="paused" ${b.active ? '' : 'checked'}> Pausar (não separar dinheiro para ela por enquanto)</label>`}
     <div class="row"><button class="btn primary grow" type="submit">Salvar</button>
@@ -969,11 +977,12 @@ document.addEventListener('click', async (ev) => {
       const b = S.data.bills.find((x) => x.id === el.dataset.id);
       if (!b || !(await confirmTap(el))) return;
       const amt = dueAmount(b), before = { id: b.id, due_on: b.due_on, due_amount: b.due_amount ?? null };
+      const next = b.due_repeat ? nextDue(b.due_on, b.every) : null;
       const saved = await S.store.addExpense({ household_id: H().id, amount: amt, category_id: b.category_id || null,
         spent_by: me(), spent_on: todayIso(), note: b.name });
-      await S.store.saveBill({ id: b.id, due_on: null, due_amount: null });
+      await S.store.saveBill({ id: b.id, due_on: next, due_amount: null });
       await refresh();
-      toast(`${b.name} paga · ${money(amt)} lançado nos gastos`, async () => {
+      toast(`${b.name} paga · ${money(amt)} lançado${next ? ` · próxima ${dayLabel(next).toLowerCase()}` : ''}`, async () => {
         await S.store.deleteExpense(saved.id); await S.store.saveBill(before); await refresh(); });
     }
     else if (act === 'bill-del') {
@@ -1025,7 +1034,7 @@ document.addEventListener('submit', async (ev) => {
       const id = form.dataset.id;
       const row = { name: form.name.value.trim(), emoji: form.emoji.value.trim(), amount, every: form.every.value,
         category_id: form.cat.value || null, active: !form.paused?.checked,
-        due_on: form.due_on.value || null, due_amount: parseMoney(form.due_amount.value) > 0 ? parseMoney(form.due_amount.value) : null };
+        due_on: form.due_on.value || null, due_repeat: !!form.due_repeat.checked, due_amount: parseMoney(form.due_amount.value) > 0 ? parseMoney(form.due_amount.value) : null };
       if (row.due_amount && !row.due_on) { toast('Coloque a data de vencimento'); form.due_on.focus(); return; }
       if (id) row.id = id;
       else { row.household_id = H().id; row.sort = Math.max(0, ...(S.data.bills || []).map((b) => b.sort)) + 1; }
