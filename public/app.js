@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -523,6 +523,7 @@ function weekHero(p) {
   const bills = activeBills();
   const over = w.free > w.livre + 0.005;
   return `<section class="card hero">
+    <button class="plus-btn" data-act="pay-quick" aria-label="Lançar pagamento recebido">＋</button>
     <div class="muted small">Livre para gastar até ${esc(dayLabel(w.end).toLowerCase())}</div>
     <div class="big ${w.left < 0 ? 'neg' : 'pos'}">${money(w.left)}</div>
     ${w.livre > 0 ? bar(w.free, w.livre, 's-person', over) : ''}
@@ -538,33 +539,59 @@ function weekHero(p) {
       <div class="kv"><b>Livre</b><b>${money(w.left)}</b></div>
     </details>
     ${bills.length ? '' : '<button class="btn" data-act="bill-new">＋ Cadastrar contas fixas (aluguel, luz…)</button>'}
-    <button class="link small" data-act="pay-quick">＋ lançar outro pagamento</button>
   </section>`;
 }
 
-// O mês em poucas linhas: entrou, contas fixas, dia a dia, quanto deve sobrar.
+// O mês num gráfico de rosca: para onde vai a renda (contas fixas, dia a dia, sobra).
 function monthCard(r, isNow) {
   const billCats = new Set(activeBills().map((b) => b.category_id).filter(Boolean));
   const daily = r.exps.filter((e) => !billCats.has(e.category_id)).reduce((s, e) => s + num(e.amount), 0);
   const name = MONTHS[+S.month.slice(5, 7) - 1];
   const title = name.charAt(0).toUpperCase() + name.slice(1);
-  if (!isNow) {
-    const left = r.income - r.spent;
-    return `<section class="card"><h3>${title}</h3>
-      <div class="kv"><span>Entrou</span><span>${money(r.income)}</span></div>
-      <div class="kv"><span>Contas fixas pagas</span><span>− ${money(r.spent - daily)}</span></div>
-      <div class="kv"><span>Gastos do dia a dia</span><span>− ${money(daily)}</span></div>
-      <div class="kv total"><b>Sobrou</b><b class="${left < 0 ? 'bad' : 'pos'}">${money(left)}</b></div></section>`;
-  }
-  const fixed = (reservePerPay() * 52) / 12;
-  const left = r.expected - fixed - daily;
-  return `<section class="card"><h3>${title}</h3>
-    <div class="kv"><span>Já entrou <span class="muted small">· ${r.incomes.length} pag.</span></span><span>${money(r.income)}</span></div>
-    ${r.expected > r.income + 0.005 ? `<div class="kv"><span>Ainda vai entrar <span class="muted small">· previsão</span></span><span>${money(r.expected - r.income)}</span></div>` : ''}
-    <div class="kv"><span>Contas fixas do mês <span class="muted small">· média</span></span><span>− ${money(fixed)}</span></div>
-    <button class="kv link-row" data-tab-go="gastos"><span>Gastos do dia a dia</span><span>− ${money(daily)}</span></button>
-    <div class="kv total"><b>Deve sobrar no fim do mês</b><b class="${left < 0 ? 'bad' : 'pos'}">${money(left)}</b></div>
+  const renda = isNow ? r.expected : r.income;
+  const fixed = isNow ? (reservePerPay() * 52) / 12 : r.spent - daily;
+  const left = renda - fixed - daily;
+  const parts = [
+    { key: 'need', label: isNow ? 'Contas fixas' : 'Contas fixas pagas', v: fixed, note: '' },
+    { key: 'want', label: 'Dia a dia', v: daily, note: '' },
+    { key: 'save', label: isNow ? 'Deve sobrar' : 'Sobrou', v: Math.max(0, left), note: '' },
+  ];
+  return `<section class="card"><div class="card-h"><h3>${title}</h3>
+      <button class="link small" data-tab-go="renda">ver renda</button></div>
+    <div class="donut-wrap">
+      ${donut(parts, renda)}
+      <div class="donut-legend">
+        ${parts.map((p) => `<div class="lg-row"><i class="dot ${'g-' + p.key}"></i><span>${p.label}${p.note ? ` <span class="muted small">· ${p.note}</span>` : ''}</span>
+          <b class="${p.key === 'save' ? (left < 0 ? 'bad' : 'pos') : ''}">${p.key === 'save' && left < 0 ? '− ' + money(-left) : money(p.v)}</b></div>`).join('')}
+        ${left < 0 ? `<p class="bad small">⚠ Faltam ${money0(-left)} no mês.</p>` : ''}
+      </div>
+    </div>
+    <p class="muted small">Renda: ${money(r.income)} recebidos${isNow && r.expected > r.income + 0.005 ? ` + ${money(r.expected - r.income)} previstos` : ''}.${isNow ? ' Contas fixas = média do mês.' : ''}</p>
   </section>`;
+}
+
+// Rosca simples: uma fatia por parte, 2px de folga entre elas, toque mostra o valor.
+function donut(parts, total) {
+  const sum = parts.reduce((s, p) => s + Math.max(0, p.v), 0);
+  const R = 44, W = 16, C = 60;
+  const pt = (a) => [C + R * Math.sin(a), C - R * Math.cos(a)];
+  let g = `<circle cx="${C}" cy="${C}" r="${R}" class="donut-track" stroke-width="${W}" fill="none"/>`;
+  let a0 = 0;
+  for (const p of parts) {
+    if (!(p.v > 0) || !sum) continue;
+    const frac = p.v / sum;
+    const a1 = a0 + frac * 2 * Math.PI;
+    const tip = `${p.label}: ${money(p.v)} (${Math.round(frac * 100)}%)`;
+    if (frac > 0.999) g += `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke-width="${W}" class="arc g-${p.key} hit" data-tip="${esc(tip)}"/>`;
+    else {
+      const gap = Math.min(0.03, frac * 0.3);
+      const [x0, y0] = pt(a0 + gap / 2), [x1, y1] = pt(a1 - gap / 2);
+      g += `<path d="M${x0.toFixed(2)} ${y0.toFixed(2)} A${R} ${R} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}" fill="none" stroke-width="${W}" class="arc g-${p.key} hit" data-tip="${esc(tip)}"/>`;
+    }
+    a0 = a1;
+  }
+  g += `<text x="${C}" y="${C - 2}" class="donut-big">${money0(total)}</text><text x="${C}" y="${C + 13}" class="donut-sub">renda do mês</text>`;
+  return `<svg viewBox="0 0 120 120" class="chart donut" role="img" aria-label="Para onde vai a renda do mês">${g}</svg>`;
 }
 
 function renderRenda() {
