@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 11;
+const APP_VERSION = 12;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -374,6 +374,7 @@ function renderPainel() {
   } else if (p) out += weekHero(p);
 
   out += dueCard();
+  if (isNow) out += dicasCard();
   out += monthCard(r, isNow);
   if (!r.income && !r.spent) return out;
   out += `<details class="more"><summary>Mais detalhes do mês (50/30/20, categorias, gráficos)</summary>`;
@@ -548,6 +549,123 @@ function weekHero(p) {
       <div class="kv"><b>Livre</b><b>${money(w.left)}</b></div>
     </details>
     ${bills.length ? '' : '<button class="btn" data-act="bill-new">＋ Cadastrar contas fixas (aluguel, luz…)</button>'}
+  </section>`;
+}
+
+// ── Dicas: calculadas no próprio celular com os números do app (sem IA, nada sai do app).
+const DICA_KEY = 'fin-dicas-escondidas';
+const dicasHidden = () => { try { return JSON.parse(localStorage.getItem(DICA_KEY)) || {}; } catch { return {}; } };
+function hideDica(key, days = 7) {
+  const h = dicasHidden(), now = todayIso();
+  for (const k in h) if (h[k] < now) delete h[k];
+  h[key] = addDays(now, days);
+  localStorage.setItem(DICA_KEY, JSON.stringify(h));
+}
+const andList = (l) => (l.length <= 1 ? l.join('') : l.slice(0, -1).join(', ') + ' e ' + l[l.length - 1]);
+
+// Pagamentos que ainda vão cair de hoje até a data d (quem recebeu nos últimos 14 dias).
+function paysUntil(d) {
+  let n = 0, total = 0;
+  const today = todayIso();
+  for (const mm of S.data.members) {
+    const p = lastOf(mm.user_id);
+    if (!p || p.received_on < addDays(today, -14)) continue;
+    for (let day = addDays(p.received_on, 7); day <= d; day = addDays(day, 7)) if (day >= today) { n++; total += usualPay() || num(p.amount); }
+  }
+  return { n, total };
+}
+
+function dicas() {
+  const out = [];
+  const today = todayIso();
+  const m = monthOf(today);
+  const r = computeMonth(m);
+  const bills = activeBills();
+  const billCats = new Set(bills.map((b) => b.category_id).filter(Boolean));
+  const p = lastPay();
+  const w = p && today <= addDays(p.received_on, 6) ? payWeek(p) : null;
+
+  // 1. Contas que vencem nas próximas 2 semanas × pagamentos que entram até lá.
+  const soon = dueBills().filter((b) => daysUntil(b.due_on) <= 14);
+  if (soon.length) {
+    const total = soon.reduce((s, b) => s + dueAmount(b), 0);
+    const last = soon[soon.length - 1].due_on;
+    const pays = paysUntil(last);
+    const gap = total - pays.total;
+    const until = esc(dayLabel(last).toLowerCase());
+    out.push({ key: 'vence-' + soon.map((b) => b.id + b.due_on).join(), icon: gap > 0 ? '⚠️' : '🗓️', tone: gap > 0 ? 'warn' : '',
+      text: `Até ${until} vencem <b>${money0(total)}</b> (${esc(andList(soon.map((b) => b.name)))}). `
+        + (pays.n ? `Até lá entram ~${money0(pays.total)} (${pays.n} pagamento${pays.n > 1 ? 's' : ''}). ` : 'Não entra nenhum pagamento até lá. ')
+        + (gap > 0 ? `Os outros <b>${money0(gap)}</b> precisam sair do que vocês já têm guardado — segure o livre até pagar.` : 'Dá para cobrir com os pagamentos, se não gastar esse dinheiro antes.') });
+  }
+
+  // 2. Ritmo da semana: quanto dá por dia até o fim da semana do pagamento.
+  if (w && w.livre > 0) {
+    const daysLeft = daysUntil(w.end) + 1;
+    const until = esc(dayLabel(w.end).toLowerCase());
+    if (w.left <= 0) out.push({ key: 'semana-' + p.id, icon: '🛑', tone: 'bad', text: `O livre desta semana acabou. Até ${until}, só o essencial — o que passar sai das contas.` });
+    else out.push({ key: 'semana-' + p.id, icon: '📅', text: `Dá para gastar <b>${money0(w.left / daysLeft)} por dia</b> até ${until} (${money0(w.left)} livres em ${daysLeft} dia${daysLeft > 1 ? 's' : ''}).` });
+  }
+
+  // 3. Como o mês deve fechar, no ritmo atual do dia a dia.
+  const day = +today.slice(8, 10);
+  const daily = r.exps.filter((e) => !billCats.has(e.category_id)).reduce((s, e) => s + num(e.amount), 0);
+  const dailyProj = day >= 7 ? (daily / day) * daysIn(m) : daily;
+  const fixed = (reservePerPay() * 52) / 12;
+  const left = r.expected - fixed - dailyProj;
+  if (r.expected > 0) {
+    if (left < 0) out.push({ key: 'mes-neg-' + m, icon: '📉', tone: 'bad',
+      text: `Se o dia a dia continuar no ritmo de agora, o mês fecha uns <b>${money0(-left)} no vermelho</b>. Cada ${money0(10)} a menos por semana no dia a dia = ${money0(43)} no mês.` });
+    else if (left >= 40) {
+      const n = paysUntil(addDays(addMonths(m, 1), -1)).n;
+      const save = Math.max(5, Math.floor(left / 2 / Math.max(1, n) / 5) * 5);
+      out.push({ key: 'mes-pos-' + m, icon: '🐷', tone: 'good',
+        text: `Se o dia a dia continuar no ritmo de agora até o fim do mês, devem sobrar uns <b>${money0(left)}</b> no mês. Que tal guardar ${money0(save)} ${n > 1 ? 'de cada pagamento que falta' : 'logo que o próximo pagamento cair'}? Dinheiro que fica na conta acaba sendo gasto.` });
+    }
+  }
+
+  // 4. Categoria do dia a dia que já passou da média dos 3 meses anteriores.
+  let spike = null;
+  for (const c of activeCats()) {
+    if (billCats.has(c.id) || c.grp === 'save') continue;
+    const prev = [1, 2, 3].map((k) => addMonths(m, -k)).map((mm) => S.data.expenses.filter((e) => e.category_id === c.id && e.spent_on.slice(0, 7) === mm.slice(0, 7)).reduce((s, e) => s + num(e.amount), 0));
+    const months = prev.filter((v) => v > 0);
+    if (months.length < 2) continue;
+    const avg = months.reduce((s, v) => s + v, 0) / months.length;
+    const now = r.exps.filter((e) => e.category_id === c.id).reduce((s, e) => s + num(e.amount), 0);
+    if (avg >= 20 && now > avg * 1.15 && (!spike || now - avg > spike.now - spike.avg)) spike = { c, avg, now };
+  }
+  if (spike) out.push({ key: 'cat-' + spike.c.id + m, icon: esc(spike.c.emoji || '📊'), tone: 'warn',
+    text: `${esc(spike.c.name)}: <b>${money0(spike.now)}</b> este mês, já acima da média (${money0(spike.avg)}) — e o mês ainda não acabou.` });
+
+  // 5. Assinaturas e outros gastos fixos "de desejo": quanto custam no ano.
+  const wants = bills.filter((b) => catById(b.category_id)?.grp === 'want').map((b) => ({ b, month: (billPerWeek(b) * 52) / 12 })).sort((a, b) => b.month - a.month);
+  if (wants.length) {
+    const total = wants.reduce((s, x) => s + x.month, 0);
+    const top = wants[0];
+    out.push({ key: 'assin-' + wants.map((x) => x.b.id).join(), icon: '📺',
+      text: `Assinaturas e extras fixos: <b>${money0(total)} por mês</b> (${money0(total * 12)} por ano). Cortar ${esc(top.b.name)} sozinho = ${money0(top.month * 12)} por ano.` });
+  }
+
+  // 6. Contas que vêm de tempos em tempos sem data: sem data, sem aviso.
+  const noDate = bills.filter((b) => (b.every === '2months' || b.every === 'year') && !b.due_on);
+  if (noDate.length) out.push({ key: 'sem-data-' + noDate.map((b) => b.id).join(), icon: '🔔',
+    text: `${esc(andList(noDate.map((b) => b.name)))} não ${noDate.length > 1 ? 'têm' : 'tem'} data de vencimento. Quando a conta chegar, coloque a data para o app avisar antes.`,
+    act: 'bill-edit', id: noDate[0].id, label: 'Pôr data' });
+
+  return out;
+}
+
+function dicasCard() {
+  const hidden = dicasHidden(), today = todayIso();
+  const list = dicas().filter((t) => !(hidden[t.key] >= today));
+  if (!list.length) return '';
+  const row = (t) => `<div class="dica ${t.tone ? 't-' + t.tone : ''}"><span class="dica-ic">${t.icon}</span>
+    <div class="dica-tx">${t.text}${t.act ? ` <button class="link small" data-act="${t.act}" data-id="${esc(t.id || '')}">${t.label}</button>` : ''}</div>
+    <button class="dica-x" data-act="dica-hide" data-key="${esc(t.key)}" aria-label="Esconder esta dica">✕</button></div>`;
+  return `<section class="card dicas"><div class="card-h"><h3>💡 Dicas</h3><span class="muted small">feitas com os seus números</span></div>
+    ${list.slice(0, 3).map(row).join('')}
+    ${list.length > 3 ? `<details class="tbl"><summary class="small muted">mais ${list.length - 3} dica${list.length > 4 ? 's' : ''}</summary>${list.slice(3).map(row).join('')}</details>` : ''}
   </section>`;
 }
 
@@ -959,6 +1077,7 @@ document.addEventListener('click', async (ev) => {
     else if (act === 'person-filter') { S.filterPerson = el.dataset.id; S.filterCat = ''; S.tab = 'gastos'; render(); scrollTo(0, 0); }
     else if (act === 'fperson') { S.filterPerson = el.dataset.id; render(); }
     else if (act === 'fcat-clear') { S.filterCat = ''; render(); }
+    else if (act === 'dica-hide') { hideDica(el.dataset.key); render(); toast('Dica escondida por 7 dias'); }
     else if (act === 'pay-quick') { S.payQuick = true; render(); focusAmount(); }
     else if (act === 'pay-cancel') { S.payQuick = false; render(); }
     else if (act === 'pay-same') { const f = el.closest('form'); f.amount.value = el.dataset.v; f.amount.focus(); }
