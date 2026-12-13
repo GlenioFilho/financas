@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 5;
+const APP_VERSION = 6;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -294,14 +294,14 @@ function computeMonth(m) {
   const d = S.data;
   const incomes = d.incomes.filter((i) => i.received_on.slice(0, 7) === m.slice(0, 7));
   const income = incomes.reduce((s, i) => s + num(i.amount), 0);
-  // Mês corrente: soma os pagamentos semanais que ainda vão cair (mesmo valor do último).
+  // Mês corrente: soma os pagamentos semanais que ainda vão cair (salário normal, ou o valor do último).
   let expected = income;
   if (m === monthOf(todayIso())) {
     const monthEnd = addDays(addMonths(m, 1), -1);
     for (const mm of d.members) {
       const p = lastOf(mm.user_id);
       if (!p || p.received_on < addDays(todayIso(), -14)) continue;
-      for (let day = addDays(p.received_on, 7); day <= monthEnd; day = addDays(day, 7)) if (day.slice(0, 7) === m.slice(0, 7)) expected += num(p.amount);
+      for (let day = addDays(p.received_on, 7); day <= monthEnd; day = addDays(day, 7)) if (day.slice(0, 7) === m.slice(0, 7)) expected += usualPay() || num(p.amount);
     }
   }
   const exps = d.expenses.filter((e) => e.spent_on.slice(0, 7) === m.slice(0, 7));
@@ -489,6 +489,7 @@ function personChart(r) {
 // Data padrão para lançar algo no mês que está na tela.
 const defaultDate = () => (S.month === monthOf(todayIso()) ? todayIso() : S.month.slice(0, 8) + pad(Math.min(daysIn(S.month), 28)));
 const moneyIn = (v) => (v ? String(round2(num(v))).replace('.', ',') : '');
+const usualPay = () => num(S.data?.household?.usual_pay) || 0;
 const lastOf = (person) => S.data.incomes.filter((i) => i.person === person).sort((a, b) => a.received_on.localeCompare(b.received_on)).pop();
 
 function whoSeg(name, selected, withBoth) {
@@ -499,10 +500,12 @@ function whoSeg(name, selected, withBoth) {
 // Lançar o pagamento direto no painel: toca no valor, digita, pronto.
 function payQuickForm() {
   const prev = lastOf(me()) || S.data.incomes[S.data.incomes.length - 1];
+  const usual = usualPay();
   const reserve = reservePerPay();
   return `<form data-form="pay" class="pay-quick">
-    <label class="amount"><span>€</span><input name="amount" inputmode="decimal" placeholder="${prev ? moneyIn(prev.amount) : '0,00'}" autocomplete="off" required></label>
-    ${prev ? `<button type="button" class="link small" data-act="pay-same" data-v="${moneyIn(prev.amount)}">Igual ao último (${money(prev.amount)})</button>` : ''}
+    <label class="amount"><span>€</span><input name="amount" inputmode="decimal" placeholder="${usual ? moneyIn(usual) : prev ? moneyIn(prev.amount) : '0,00'}" autocomplete="off" required></label>
+    <div class="row wrap">${usual ? `<button type="button" class="link small" data-act="pay-same" data-v="${moneyIn(usual)}">Semana normal (${money(usual)})</button>` : ''}
+    ${prev && Math.abs(num(prev.amount) - usual) > 0.005 ? `<button type="button" class="link small" data-act="pay-same" data-v="${moneyIn(prev.amount)}">Igual ao último (${money(prev.amount)})</button>` : ''}</div>
     ${S.data.members.length > 1 ? `<div class="field"><span>Quem recebeu</span>${whoSeg('who', me(), false)}</div>` : ''}
     <div class="row">
       <label class="field"><span>Data</span><input type="date" name="date" value="${defaultDate()}" required></label>
@@ -626,7 +629,14 @@ function renderAjustes() {
   const h = H();
   const meM = member(me());
   const cats = S.data.categories.slice().sort((a, b) => a.sort - b.sort);
-  return `<section class="card"><h3>Regra de divisão da renda</h3>
+  return `<section class="card"><h3>Salário normal da semana</h3>
+    <p class="muted small">O app usa este valor para prever as próximas semanas do mês. Semana com hora extra? Lance o valor real quando receber.</p>
+    <form data-form="usual" class="row">
+      <label class="amount grow"><span>€</span><input name="amount" inputmode="decimal" value="${moneyIn(h.usual_pay)}" placeholder="0,00" autocomplete="off"></label>
+      <button class="btn primary" type="submit">Salvar</button>
+    </form>
+  </section>
+  <section class="card"><h3>Regra de divisão da renda</h3>
     <p class="muted small">Quanto da renda vai para cada grupo. Precisa somar 100%.</p>
     <form data-form="pct" class="pct-form">
       ${GROUP_KEYS.map((g) => `<label class="field"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} <span class="muted small">${GROUPS[g].hint}</span></span>
@@ -949,6 +959,11 @@ document.addEventListener('submit', async (ev) => {
         if (monthOf(row.spent_on) !== S.month) S.month = monthOf(row.spent_on);
       }
       await refresh();
+    }
+    else if (kind === 'usual') {
+      const v = parseMoney(form.amount.value);
+      await S.store.updateHousehold(H().id, { usual_pay: v > 0 ? v : null });
+      toast(v > 0 ? `Salário normal: ${money(v)} por semana` : 'Salário normal apagado'); await refresh();
     }
     else if (kind === 'pct') {
       const v = Object.fromEntries(GROUP_KEYS.map((g) => [g, parseMoney(form[g].value) || 0]));

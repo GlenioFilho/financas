@@ -16,6 +16,7 @@ create table if not exists households (
   pct_need    numeric(5,2) not null default 50,   -- necessidades
   pct_want    numeric(5,2) not null default 30,   -- desejos
   pct_save    numeric(5,2) not null default 20,   -- poupança
+  usual_pay   numeric(12,2) check (usual_pay is null or usual_pay > 0),  -- salário normal da semana (previsão)
   created_at  timestamptz not null default now()
 );
 
