@@ -40,14 +40,19 @@ aparelho), útil para ver como fica.
    ```
 4. O endereço fica `https://<usuario>.github.io/<repo>/`.
 
-### 3. Entrar
-1. Você abre o link no celular → **Criar conta** (e-mail + senha) → seu nome →
-   **Criar nossa casa**. Em Ajustes aparece um código de 6 letras.
-2. Sua esposa abre o mesmo link → **Criar conta** → nome → **Entrar com código**.
-3. No celular: Safari → Compartilhar → **Adicionar à Tela de Início**
+### 3. Entrar (nome + senha)
+O login é com **nome**, não e-mail: o app transforma "Ana Paula" em
+`ana.paula@financas.local` (`LOGIN_DOMAIN` em `app.js`). Não existe tela de criar conta
+nem "esqueci a senha":
+1. Supabase → **Authentication → Users → Add user → Create new user**: e-mail
+   `nome@financas.local`, a senha, e **Auto Confirm User** marcado.
+2. Você entra no app com seu nome e senha → **Criar nossa casa**. Em Ajustes aparece um código de 6 letras.
+3. Sua esposa entra com o nome e a senha dela → **Entrar com código**.
+4. No celular: Safari → Compartilhar → **Adicionar à Tela de Início**
    (Android/Chrome: menu → **Instalar app**).
-4. Depois que os dois entrarem, dá para desligar novas contas em
-   **Authentication → Sign In / Providers → Allow new users to sign up**.
+5. Trocar uma senha: Authentication → Users → o usuário → **Reset password** não serve
+   (não há e-mail de verdade); apague e crie de novo antes de criar a casa, ou mude pelo SQL.
+6. Pode desligar novas contas em **Authentication → Sign In / Providers → Allow new users to sign up**.
    (Mesmo ligado, um estranho só veria a casa dele: a RLS isola os dados.)
 
 ## Como os números são calculados

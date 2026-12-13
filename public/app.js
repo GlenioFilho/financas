@@ -2,7 +2,11 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 2;
+const APP_VERSION = 3;
+// Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
+const LOGIN_DOMAIN = 'financas.local';
+const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
+const loginName = (email = '') => email.endsWith('@' + LOGIN_DOMAIN) ? email.split('@')[0].split('.').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') : email;
 const DEMO = !SUPABASE_URL || !SUPABASE_ANON_KEY;
 
 const GROUPS = {
@@ -621,12 +625,12 @@ function renderAjustes() {
     </form>
     <div class="kv"><span>Pessoas</span><span>${S.data.members.map((m) => esc(m.name)).join(' e ')}</span></div>
     ${S.data.members.length < 2 ? `<div class="invite">
-      <p>Para sua esposa entrar: ela abre este app, cria a conta dela e digita o código:</p>
+      <p>Para sua esposa entrar: ela entra neste app com o nome e a senha dela e digita o código:</p>
       <div class="code">${esc(h.invite_code)}</div>
       <button class="btn" data-act="share-invite">Enviar convite</button></div>` : ''}
     <div class="row"><button class="btn" data-act="csv-all">⬇ Planilha com tudo (CSV)</button></div>
   </section>
-  <section class="card"><div class="kv"><span class="muted small">${S.store.demo ? 'Modo demo — dados só neste aparelho' : esc(S.user?.email || '')}</span>
+  <section class="card"><div class="kv"><span class="muted small">${S.store.demo ? 'Modo demo — dados só neste aparelho' : esc(loginName(S.user?.email))}</span>
     <button class="btn small" data-act="logout">${S.store.demo ? 'Apagar demo' : 'Sair'}</button></div>
     <p class="muted small">Versão ${APP_VERSION}</p></section>`;
 }
@@ -952,23 +956,23 @@ function shell(html) {
 
 function renderLogin(msg = '') {
   shell(`<div class="logo">💶</div><h1>Finanças do casal</h1>
-    <p class="muted">Entre com seu e-mail e senha.</p>
+    <p class="muted">Entre com seu nome e senha.</p>
     <form data-form="login" class="card">
-      <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="email" required></label>
+      <label class="field"><span>Nome</span><input name="login" autocomplete="username" autocapitalize="words" required></label>
       <label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" minlength="6" required></label>
       <button class="btn primary" type="submit" name="mode" value="in">Entrar</button>
-      <button class="btn" type="submit" name="mode" value="up">Criar conta</button>
       ${msg ? `<p class="msg">${esc(msg)}</p>` : ''}
     </form>`);
 }
 
 async function doLogin(form, mode = 'in') {
-  const email = form.email.value.trim(), pw = form.password.value;
+  const email = loginEmail(form.login.value), pw = form.password.value;
   if (mode === 'up') {
     const signedIn = await S.store.signUp(email, pw);
     if (!signedIn) { renderLogin('Conta criada. Abra o link de confirmação que chegou no seu e-mail e depois entre aqui.'); return; }
   } else {
-    await S.store.signIn(email, pw);
+    try { await S.store.signIn(email, pw); }
+    catch (e) { if (/invalid login/i.test(e?.message || '')) { renderLogin('Nome ou senha errados.'); return; } throw e; }
   }
   await start();
 }
@@ -976,7 +980,7 @@ async function doLogin(form, mode = 'in') {
 function renderOnboarding() {
   shell(`<div class="logo">🏡</div><h1>Bem-vindo!</h1>
     <form data-form="onboard" class="card">
-      <label class="field"><span>Seu nome (aparece nos gastos)</span><input name="name" required maxlength="30" autocomplete="given-name"></label>
+      <label class="field"><span>Seu nome (aparece nos gastos)</span><input name="name" required maxlength="30" autocomplete="given-name" value="${esc(loginName(S.user?.email).split(' ')[0])}"></label>
       <p class="muted small">É o primeiro de vocês dois? Crie a casa. Se o outro já criou, peça o código.</p>
       <button class="btn primary" type="submit" value="create">Criar nossa casa</button>
       <div class="or">ou</div>
