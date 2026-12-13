@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 10;
+const APP_VERSION = 11;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -540,7 +540,7 @@ function weekHero(p) {
       ? `⚠ As contas fixas pedem ${money0(-w.livre)} a mais do que entrou neste pagamento.`
       : over ? `⚠ Passou ${money0(w.free - w.livre)} do livre desta semana.`
       : `Já gastou ${money0(w.free)} de ${money0(w.livre)} livres nesta semana.`}</p>
-    <details class="tbl"><summary class="small muted">Como chega nesse valor</summary>
+    <details class="tbl" open><summary class="small muted">Como chega nesse valor</summary>
       <div class="kv sub"><span>Recebeu ${esc(dayLabel(p.received_on).toLowerCase())}</span><span>${money(p.amount)}</span></div>
       <div class="kv sub"><span>Separado para as contas fixas</span><span>− ${money(w.reserve)}</span></div>
       ${bills.map((b) => `<div class="kv sub muted small"><span>&nbsp;&nbsp;${esc(b.emoji)} ${esc(b.name)} · ${money0(b.amount)} ${EVERY[b.every].unit}</span><span>${money(billPerWeek(b))}</span></div>`).join('')}
