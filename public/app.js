@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -20,8 +20,9 @@ const EVERY = {
   week: { label: 'Toda semana', unit: 'por semana', perWeek: 1 },
   month: { label: 'Todo mês', unit: 'por mês', perWeek: 12 / 52 },
   '2months': { label: 'A cada 2 meses', unit: 'a cada 2 meses', perWeek: 6 / 52 },
+  year: { label: 'Todo ano', unit: 'por ano', perWeek: 1 / 52 },
 };
-const EVERY_KEYS = ['week', 'month', '2months'];
+const EVERY_KEYS = ['week', 'month', '2months', 'year'];
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const MON = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 
@@ -576,7 +577,7 @@ function renderRenda() {
     ${pays.length ? `<div class="kv"><span>Total do mês</span><b>${money(r.income)}</b></div>` : ''}
   </section>
   <section class="card"><div class="card-h"><h3>Contas fixas</h3><button class="btn small" data-act="bill-new">＋ Nova</button></div>
-    <p class="muted small">O app divide cada conta pelas semanas: aluguel do mês ÷ 4,33, luz de 2 em 2 meses ÷ 8,67, mercado da semana inteiro.</p>
+    <p class="muted small">O app divide cada conta pelas semanas: aluguel do mês ÷ 4,33, luz de 2 em 2 meses ÷ 8,67, conta do ano ÷ 52, mercado da semana inteiro.</p>
     ${bills.map((b) => `<button class="set-row ${b.active ? '' : 'archived'}" data-act="bill-edit" data-id="${esc(b.id)}">
         <span>${esc(b.emoji)} ${esc(b.name)} <span class="muted small">${money0(b.amount)} ${EVERY[b.every].unit}${b.active ? '' : ' · pausada'}</span>${b.due_on ? `<br><span class="small ${dueWhen(b).cls}">a pagar ${money(dueAmount(b))} · ${esc(dayLabel(b.due_on).toLowerCase())}</span>` : ''}</span>
         <span>${money(billPerWeek(b))}<span class="muted small">/sem</span></span></button>`).join('')}

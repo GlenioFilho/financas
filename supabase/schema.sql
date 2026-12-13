@@ -61,7 +61,7 @@ create table if not exists bills (
   name         text not null,
   emoji        text not null default '',
   amount       numeric(12,2) not null check (amount > 0),
-  every        text not null check (every in ('week','month','2months')),
+  every        text not null check (every in ('week','month','2months','year')),
   category_id  uuid references categories(id) on delete set null,  -- gastos dessa categoria saem da reserva
   active       boolean not null default true,
   sort         int not null default 0,
