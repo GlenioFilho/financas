@@ -271,3 +271,9 @@ main { max-width: 560px; margin: 0 auto; padding: 12px; }
 .pay-quick .row > .field { flex: 1; min-width: 0; margin: 0; }
 .pay-quick .row > .field input { width: 100%; min-width: 0; box-sizing: border-box; }
 .pay-quick .row > .btn { flex: 0 0 auto; }
+
+/* Contas a pagar (v4) */
+.due-row { display: flex; align-items: center; gap: .6rem; padding: .55rem 0; border-top: 1px solid var(--line, rgba(127,127,127,.18)); }
+.due-row:first-of-type { border-top: 0; }
+.due-info { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.due-box { border: 1px dashed var(--line, rgba(127,127,127,.35)); border-radius: 12px; padding: .7rem; margin: .6rem 0; }

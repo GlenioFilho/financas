@@ -13,6 +13,8 @@ http.createServer((req, res) => {
     req.on('end', () => { fs.writeFileSync(path.join(root, name), Buffer.concat(chunks)); res.end('ok'); });
     return;
   }
+  // DEMO=1 → config vazio = modo demo (dados de exemplo no navegador).
+  if (process.env.DEMO && req.url.startsWith('/config.js')) { res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }); return res.end("export const SUPABASE_URL = ''; export const SUPABASE_ANON_KEY = '';"); }
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p.endsWith('/')) p += 'index.html';
   const file = path.join(root, p);

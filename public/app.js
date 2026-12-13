@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 3;
+const APP_VERSION = 4;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -230,7 +230,7 @@ function seedDemo() {
     members: [{ household_id: h, user_id: 'u1', name: 'Você' }, { household_id: h, user_id: 'u2', name: 'Esposa' }],
     categories: cats, incomes, expenses,
     bills: [bill('Aluguel', '🏠', 1100, 'month', 0, 1), bill('Internet', '🌐', 40, 'month', 2, 2),
-      bill('Mercado', '🛒', 120, 'week', 1, 3), bill('Luz', '💡', 180, '2months', 2, 4)],
+      bill('Mercado', '🛒', 120, 'week', 1, 3), { ...bill('Luz', '💡', 180, '2months', 2, 4), due_on: addDays(todayIso(), 8), due_amount: 210 }],
   };
 }
 
@@ -253,6 +253,16 @@ const activeCats = () => S.data.categories.filter((c) => !c.archived).sort((a, b
 const activeBills = () => (S.data.bills || []).filter((b) => b.active).sort((a, b) => a.sort - b.sort);
 const billPerWeek = (b) => num(b.amount) * (EVERY[b.every]?.perWeek || 0);
 const reservePerPay = () => activeBills().reduce((s, b) => s + billPerWeek(b), 0);
+const daysUntil = (d) => Math.round((new Date(d + 'T12:00:00') - new Date(todayIso() + 'T12:00:00')) / 864e5);
+const dueBills = () => activeBills().filter((b) => b.due_on).sort((a, b) => a.due_on.localeCompare(b.due_on));
+const dueAmount = (b) => num(b.due_amount) || num(b.amount);
+function dueWhen(b) {
+  const n = daysUntil(b.due_on);
+  if (n < 0) return { cls: 'bad', txt: `venceu há ${-n} dia${n === -1 ? '' : 's'}` };
+  if (n === 0) return { cls: 'bad', txt: 'vence hoje' };
+  if (n === 1) return { cls: 'bad', txt: 'vence amanhã' };
+  return { cls: n <= 7 ? 'bad' : n <= 14 ? 'warn' : 'muted', txt: `vence em ${n} dias` };
+}
 const addDays = (d, k) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + k); return iso(x); };
 
 // Último pagamento até hoje (ou até o fim do mês que está na tela, se for um mês passado).
@@ -368,6 +378,7 @@ function renderPainel() {
     </section>`;
   }
 
+  out += dueCard();
   out += payCard();
   if (!r.income && !r.spent) return out + monthChart();
   // Regra 50/30/20
@@ -500,6 +511,21 @@ function payQuickForm() {
   </form>`;
 }
 
+// Cartão "Contas a pagar": contas que já chegaram, com valor e vencimento.
+function dueCard() {
+  const due = dueBills();
+  if (!due.length) return '';
+  const total = due.reduce((s, b) => s + dueAmount(b), 0);
+  return `<section class="card"><div class="card-h"><h3>Contas a pagar</h3><b>${money(total)}</b></div>
+    ${due.map((b) => { const w = dueWhen(b); return `<div class="due-row">
+      <button class="due-info" data-act="bill-edit" data-id="${esc(b.id)}">
+        <span>${esc(b.emoji)} ${esc(b.name)} <b>${money(dueAmount(b))}</b></span>
+        <span class="small"><span class="${w.cls}">${w.txt}</span> <span class="muted">· ${esc(dayLabel(b.due_on).toLowerCase())}</span></span>
+      </button>
+      <button class="btn small" data-act="bill-paid" data-id="${esc(b.id)}">✓ Paguei</button></div>`; }).join('')}
+  </section>`;
+}
+
 // Cartão "Cada pagamento": quanto separar para as contas e quanto sobra livre na semana.
 function payCard() {
   const bills = activeBills();
@@ -552,7 +578,7 @@ function renderRenda() {
   <section class="card"><div class="card-h"><h3>Contas fixas</h3><button class="btn small" data-act="bill-new">＋ Nova</button></div>
     <p class="muted small">O app divide cada conta pelas semanas: aluguel do mês ÷ 4,33, luz de 2 em 2 meses ÷ 8,67, mercado da semana inteiro.</p>
     ${bills.map((b) => `<button class="set-row ${b.active ? '' : 'archived'}" data-act="bill-edit" data-id="${esc(b.id)}">
-        <span>${esc(b.emoji)} ${esc(b.name)} <span class="muted small">${money0(b.amount)} ${EVERY[b.every].unit}${b.active ? '' : ' · pausada'}</span></span>
+        <span>${esc(b.emoji)} ${esc(b.name)} <span class="muted small">${money0(b.amount)} ${EVERY[b.every].unit}${b.active ? '' : ' · pausada'}</span>${b.due_on ? `<br><span class="small ${dueWhen(b).cls}">a pagar ${money(dueAmount(b))} · ${esc(dayLabel(b.due_on).toLowerCase())}</span>` : ''}</span>
         <span>${money(billPerWeek(b))}<span class="muted small">/sem</span></span></button>`).join('')}
     ${bills.length ? `<div class="kv"><span>Separar de cada pagamento</span><b>${money(reserve)}</b></div>` : ''}
   </section>
@@ -720,10 +746,16 @@ function openBill(b) {
       <label class="field" style="width:5rem"><span>Ícone</span><input name="emoji" value="${esc(b?.emoji || '🧾')}" maxlength="4" class="center"></label>
       <label class="field grow"><span>Nome</span><input name="name" value="${esc(b?.name || '')}" required maxlength="40" placeholder="ex.: Aluguel"></label>
     </div>
-    <label class="field"><span>Valor da conta</span><input name="amount" inputmode="decimal" value="${moneyIn(b?.amount)}" required placeholder="0,00 €" autocomplete="off"></label>
+    <label class="field"><span>Valor de costume (se muda, use a média)</span><input name="amount" inputmode="decimal" value="${moneyIn(b?.amount)}" required placeholder="0,00 €" autocomplete="off"></label>
     <div class="field"><span>Paga</span><div class="seg">${EVERY_KEYS.map((k) => `<label><input type="radio" name="every" value="${k}" ${(b?.every || 'month') === k ? 'checked' : ''}><span>${EVERY[k].label}</span></label>`).join('')}</div></div>
     <label class="field"><span>Categoria dos gastos (para não contar como gasto livre)</span>
       <select name="cat"><option value="">—</option>${cats.map((c) => `<option value="${esc(c.id)}" ${b?.category_id === c.id ? 'selected' : ''}>${esc(c.emoji)} ${esc(c.name)}</option>`).join('')}</select></label>
+    <div class="due-box"><span class="small"><b>Conta que já chegou</b> <span class="muted">(opcional)</span></span>
+      <div class="row">
+        <label class="field grow"><span>Valor desta conta</span><input name="due_amount" inputmode="decimal" value="${moneyIn(b?.due_amount)}" placeholder="0,00 €" autocomplete="off"></label>
+        <label class="field grow"><span>Vence em</span><input type="date" name="due_on" value="${b?.due_on || ''}"></label>
+      </div>
+      <p class="muted small">Aparece no Painel em "Contas a pagar" até você tocar em ✓ Paguei.</p></div>
     ${isNew ? '' : `<label class="check"><input type="checkbox" name="paused" ${b.active ? '' : 'checked'}> Pausar (não separar dinheiro para ela por enquanto)</label>`}
     <div class="row"><button class="btn primary grow" type="submit">Salvar</button>
       ${isNew ? '' : '<button class="btn danger" type="button" data-act="bill-del">Apagar</button>'}</div>
@@ -841,6 +873,17 @@ document.addEventListener('click', async (ev) => {
     }
     else if (act === 'bill-new') openBill(null);
     else if (act === 'bill-edit') openBill(S.data.bills.find((b) => b.id === el.dataset.id));
+    else if (act === 'bill-paid') {
+      const b = S.data.bills.find((x) => x.id === el.dataset.id);
+      if (!b || !(await confirmTap(el))) return;
+      const amt = dueAmount(b), before = { id: b.id, due_on: b.due_on, due_amount: b.due_amount ?? null };
+      const saved = await S.store.addExpense({ household_id: H().id, amount: amt, category_id: b.category_id || null,
+        spent_by: me(), spent_on: todayIso(), note: b.name });
+      await S.store.saveBill({ id: b.id, due_on: null, due_amount: null });
+      await refresh();
+      toast(`${b.name} paga · ${money(amt)} lançado nos gastos`, async () => {
+        await S.store.deleteExpense(saved.id); await S.store.saveBill(before); await refresh(); });
+    }
     else if (act === 'bill-del') {
       if (!(await confirmTap(el))) return;
       await S.store.deleteBill($('#sheet form').dataset.id); closeSheet(); toast('Conta apagada'); await refresh();
@@ -878,7 +921,9 @@ document.addEventListener('submit', async (ev) => {
       if (!(amount > 0)) { toast('Digite o valor da conta'); form.amount.focus(); return; }
       const id = form.dataset.id;
       const row = { name: form.name.value.trim(), emoji: form.emoji.value.trim(), amount, every: form.every.value,
-        category_id: form.cat.value || null, active: !form.paused?.checked };
+        category_id: form.cat.value || null, active: !form.paused?.checked,
+        due_on: form.due_on.value || null, due_amount: parseMoney(form.due_amount.value) > 0 ? parseMoney(form.due_amount.value) : null };
+      if (row.due_amount && !row.due_on) { toast('Coloque a data de vencimento'); form.due_on.focus(); return; }
       if (id) row.id = id;
       else { row.household_id = H().id; row.sort = Math.max(0, ...(S.data.bills || []).map((b) => b.sort)) + 1; }
       await S.store.saveBill(row);

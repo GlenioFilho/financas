@@ -65,6 +65,8 @@ create table if not exists bills (
   category_id  uuid references categories(id) on delete set null,  -- gastos dessa categoria saem da reserva
   active       boolean not null default true,
   sort         int not null default 0,
+  due_on       date,                                   -- próximo vencimento (conta que já chegou)
+  due_amount   numeric(12,2) check (due_amount is null or due_amount > 0),
   created_at   timestamptz not null default now()
 );
 create index if not exists bills_household on bills(household_id);
