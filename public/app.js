@@ -2,7 +2,7 @@
 // Dados: Supabase (config.js) ou, sem configuração, modo demo no localStorage.
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
-const APP_VERSION = 12;
+const APP_VERSION = 13;
 // Login com nome: "Ana Paula" → ana.paula@financas.local (as contas são criadas no painel do Supabase).
 const LOGIN_DOMAIN = 'financas.local';
 const loginEmail = (name) => name.includes('@') ? name.trim() : name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '') + '@' + LOGIN_DOMAIN;
@@ -315,20 +315,31 @@ function computeMonth(m) {
   }
   const exps = d.expenses.filter((e) => e.spent_on.slice(0, 7) === m.slice(0, 7));
   const spent = exps.reduce((s, e) => s + num(e.amount), 0);
-  const pct = { need: num(d.household.pct_need), want: num(d.household.pct_want), save: num(d.household.pct_save) };
-  const groups = {};
-  for (const g of GROUP_KEYS) groups[g] = { budget: (expected * pct[g]) / 100, spent: 0, pct: pct[g] };
+  // Plano do mês: primeiro as contas fixas (valor médio por mês); o que sobra da renda
+  // é dividido entre Desejos e Poupança (Ajustes → "Como dividir a sobra").
   const cats = new Map();
-  for (const c of d.categories) cats.set(c.id, { cat: c, spent: 0, budget: 0, count: 0 });
-  for (const g of GROUP_KEYS) {
-    const list = activeCats().filter((c) => c.grp === g);
-    const total = list.reduce((s, c) => s + num(c.share), 0);
-    for (const c of list) cats.get(c.id).budget = groups[g].budget * (total > 0 ? num(c.share) / total : 1 / list.length);
+  for (const c of d.categories) cats.set(c.id, { cat: c, spent: 0, budget: 0, count: 0, fixed: false });
+  const groups = {};
+  for (const g of GROUP_KEYS) groups[g] = { budget: 0, spent: 0, pct: 0, fixed: 0 };
+  let fixedTotal = 0;
+  for (const b of activeBills()) {
+    const v = (billPerWeek(b) * 52) / 12;
+    fixedTotal += v;
+    const row = cats.get(b.category_id);
+    const g = row ? row.cat.grp : 'need';
+    groups[g].fixed += v; groups[g].budget += v;
+    if (row) { row.budget += v; row.fixed = true; }
   }
-  // Categoria ligada a uma conta fixa: o orçamento é a própria conta (valor médio por mês).
-  const fixed = new Map();
-  for (const b of activeBills()) if (b.category_id && cats.has(b.category_id)) fixed.set(b.category_id, (fixed.get(b.category_id) || 0) + (billPerWeek(b) * 52) / 12);
-  for (const [id, v] of fixed) cats.get(id).budget = v;
+  const sobra = Math.max(0, expected - fixedTotal);
+  const wantPct = wantShare();
+  const split = { need: 0, want: (sobra * wantPct) / 100, save: (sobra * (100 - wantPct)) / 100 };
+  groups.want.pct = wantPct; groups.save.pct = 100 - wantPct;
+  for (const g of ['want', 'save']) {
+    groups[g].budget += split[g];
+    const list = activeCats().filter((c) => c.grp === g && !cats.get(c.id).fixed);
+    const total = list.reduce((s, c) => s + num(c.share), 0);
+    for (const c of list) cats.get(c.id).budget = split[g] * (total > 0 ? num(c.share) / total : 1 / list.length);
+  }
   const none = { cat: { id: '', name: 'Sem categoria', emoji: '❔', grp: 'want' }, spent: 0, budget: 0, count: 0 };
   const byPerson = new Map();
   for (const e of exps) {
@@ -338,7 +349,14 @@ function computeMonth(m) {
     byPerson.set(e.spent_by || '', (byPerson.get(e.spent_by || '') || 0) + num(e.amount));
   }
   const catRows = [...cats.values(), none].filter((r) => r.spent > 0 || (r.budget > 0 && !r.cat.archived));
-  return { m, incomes, income, expected, exps, spent, left: income - spent, groups, catRows, byPerson };
+  return { m, incomes, income, expected, exps, spent, left: income - spent, groups, catRows, byPerson, fixedTotal, sobra };
+}
+
+// % da sobra (depois das contas fixas) que vai para Desejos; o resto vai para Poupança.
+// Guardado em pct_want / pct_save (os antigos 30/20 viram 60/40).
+function wantShare() {
+  const h = S.data.household, w = num(h.pct_want), s = num(h.pct_save);
+  return w + s > 0 ? Math.round((w / (w + s)) * 100) : 60;
 }
 
 // ── Renderização ─────────────────────────────────────────────────────────
@@ -377,10 +395,9 @@ function renderPainel() {
   if (isNow) out += dicasCard();
   out += monthCard(r, isNow);
   if (!r.income && !r.spent) return out;
-  out += `<details class="more"><summary>Mais detalhes do mês (50/30/20, categorias, gráficos)</summary>`;
-  // Regra 50/30/20
-  // Regra 50/30/20
-  out += `<section class="card"><div class="card-h"><h3>Divisão ${num(H().pct_need)}/${num(H().pct_want)}/${num(H().pct_save)}</h3>
+  out += `<details class="more"><summary>Mais detalhes do mês (plano, categorias, gráficos)</summary>`;
+  // Plano: contas fixas primeiro, a sobra dividida entre desejos e poupança.
+  out += `<section class="card"><div class="card-h"><h3>Plano do mês <span class="muted small">sobra ${wantShare()}/${100 - wantShare()}</span></h3>
     <button class="link small" data-tab-go="ajustes">mudar</button></div>
     ${r.expected > r.income + 0.005 ? `<p class="muted small">Sobre a renda prevista do mês: ${money0(r.expected)} (${money0(r.income)} já recebidos + próximos pagamentos).</p>` : ''}`;
   for (const g of GROUP_KEYS) {
@@ -391,7 +408,7 @@ function renderPainel() {
       ? (x.budget <= 0 ? '' : rest > 0 ? `faltam ${money0(rest)} para a meta` : '✓ meta batida')
       : over ? `<span class="bad">⚠ passou ${money0(-rest)}</span>` : `restam ${money0(rest)}`;
     out += `<div class="grp">
-      <div class="grp-h"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} <span class="muted small">${x.pct}%</span></span>
+      <div class="grp-h"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} <span class="muted small">${g === 'need' ? 'contas fixas' : x.pct + '% da sobra'}</span></span>
         <span class="small"><b>${money0(x.spent)}</b> <span class="muted">de ${money0(x.budget)}</span></span></div>
       ${bar(x.spent, x.budget, GROUPS[g].cls, over && g !== 'save')}
       <div class="muted small right">${restTxt}</div>
@@ -741,10 +758,31 @@ function renderRenda() {
         <span>${money(billPerWeek(b))}<span class="muted small">/sem</span></span></button>`).join('')}
     ${bills.length ? `<div class="kv"><span>Separar de cada pagamento</span><b>${money(reserve)}</b></div>` : ''}
   </section>
-  ${r.income ? `<section class="card"><h3>Orçamento sugerido</h3>
-    ${GROUP_KEYS.map((g) => `<div class="kv"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} (${r.groups[g].pct}%)</span><b>${money(r.groups[g].budget)}</b></div>
-      ${r.catRows.filter((x) => x.cat.grp === g && x.budget > 0).map((x) => `<div class="kv sub"><span>${esc(x.cat.emoji)} ${esc(x.cat.name)}</span><span>${money0(x.budget)}</span></div>`).join('')}`).join('')}
-  </section>` : ''}`;
+  ${r.expected ? planCard(r) : ''}`;
+}
+
+// Plano do mês: renda − contas fixas = sobra → desejos e poupança (por mês e por pagamento).
+function planCard(r) {
+  const fixedRows = r.catRows.filter((x) => x.fixed && x.budget > 0).sort((a, b) => b.budget - a.budget);
+  const loose = activeBills().filter((b) => !catById(b.category_id)).reduce((s, b) => s + (billPerWeek(b) * 52) / 12, 0);
+  const pay = usualPay() || num(lastPay()?.amount);
+  const weekSobra = Math.max(0, pay - reservePerPay());
+  const wp = wantShare();
+  const part = (g, pct) => {
+    const rows = r.catRows.filter((x) => x.cat.grp === g && !x.fixed && x.budget > 0);
+    const v = (r.sobra * pct) / 100;
+    return `<div class="kv"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} <span class="muted small">${pct}% da sobra</span></span><b>${money(v)}</b></div>
+      ${rows.map((x) => `<div class="kv sub"><span>${esc(x.cat.emoji)} ${esc(x.cat.name)}</span><span>${money0(x.budget)}</span></div>`).join('')}`;
+  };
+  return `<section class="card"><div class="card-h"><h3>Plano do mês</h3><button class="link small" data-tab-go="ajustes">mudar divisão</button></div>
+    <div class="kv"><span>Renda ${r.expected > r.income + 0.005 ? 'prevista' : 'do mês'}</span><b>${money(r.expected)}</b></div>
+    <div class="kv"><span><i class="dot g-need"></i>Contas fixas</span><b>− ${money(r.fixedTotal)}</b></div>
+    ${fixedRows.map((x) => `<div class="kv sub"><span>${esc(x.cat.emoji)} ${esc(x.cat.name)}</span><span>${money0(x.budget)}</span></div>`).join('')}
+    ${loose > 0.5 ? `<div class="kv sub"><span>Sem categoria</span><span>${money0(loose)}</span></div>` : ''}
+    <div class="kv total"><b>Sobra para dividir</b><b class="${r.expected < r.fixedTotal ? 'bad' : 'pos'}">${r.expected < r.fixedTotal ? '− ' + money(r.fixedTotal - r.expected) : money(r.sobra)}</b></div>
+    ${r.sobra > 0 ? part('want', wp) + part('save', 100 - wp) : '<p class="bad small">⚠ As contas fixas passam da renda do mês — não sobra para desejos nem poupança.</p>'}
+    ${pay && weekSobra > 0 ? `<p class="muted small">Em cada pagamento de ${money(pay)}: ${money(reservePerPay())} para as contas, <b>${money((weekSobra * wp) / 100)}</b> para desejos e <b>${money((weekSobra * (100 - wp)) / 100)}</b> para guardar.</p>` : ''}
+  </section>`;
 }
 
 function renderGastos() {
@@ -842,17 +880,18 @@ function renderAjustes() {
       <button class="btn primary" type="submit">Salvar</button>
     </form>
   </section>
-  <section class="card"><h3>Regra de divisão da renda</h3>
-    <p class="muted small">Quanto da renda vai para cada grupo. Precisa somar 100%.</p>
+  <section class="card"><h3>Como dividir a sobra</h3>
+    <p class="muted small">Primeiro saem as contas fixas (aba Renda). O que sobra do salário vai para desejos e poupança nesta proporção.</p>
     <form data-form="pct" class="pct-form">
-      ${GROUP_KEYS.map((g) => `<label class="field"><span><i class="dot ${GROUPS[g].cls}"></i>${GROUPS[g].label} <span class="muted small">${GROUPS[g].hint}</span></span>
-        <span class="pct-in"><input name="${g}" inputmode="numeric" value="${num(h['pct_' + g])}"> %</span></label>`).join('')}
+      <label class="field"><span><i class="dot g-want"></i>Desejos <span class="muted small">${GROUPS.want.hint}</span></span>
+        <span class="pct-in"><input name="want" inputmode="numeric" value="${wantShare()}"> %</span></label>
+      <div class="kv"><span><i class="dot g-save"></i>Poupança <span class="muted small">o resto</span></span><b>${100 - wantShare()}%</b></div>
       <div class="row"><button class="btn primary" type="submit">Salvar</button>
-        <button class="btn" type="button" data-act="pct-default">Voltar para 50/30/20</button></div>
+        <button class="btn" type="button" data-act="pct-default">Voltar para 60/40</button></div>
     </form>
   </section>
   <section class="card"><div class="card-h"><h3>Categorias</h3><button class="btn small" data-act="cat-new">＋ Nova</button></div>
-    <p class="muted small">O % é a fatia de cada categoria dentro do grupo (ex.: Aluguel = 50% das necessidades).</p>
+    <p class="muted small">Categoria com conta fixa usa o valor da conta. Nas outras, o % é a fatia dela dentro de Desejos ou Poupança.</p>
     ${GROUP_KEYS.map((g) => {
       const list = cats.filter((c) => c.grp === g);
       const sum = list.filter((c) => !c.archived).reduce((s, c) => s + num(c.share), 0);
@@ -1108,7 +1147,7 @@ document.addEventListener('click', async (ev) => {
       if (!(await confirmTap(el))) return;
       await S.store.deleteBill($('#sheet form').dataset.id); closeSheet(); toast('Conta apagada'); await refresh();
     }
-    else if (act === 'pct-default') { await S.store.updateHousehold(H().id, { pct_need: 50, pct_want: 30, pct_save: 20 }); toast('Regra 50/30/20'); await refresh(); }
+    else if (act === 'pct-default') { await S.store.updateHousehold(H().id, { pct_need: 0, pct_want: 60, pct_save: 40 }); toast('Sobra: 60% desejos, 40% poupança'); await refresh(); }
     else if (act === 'cat-new') openCategory(null);
     else if (act === 'cat-edit') openCategory(catById(el.dataset.id));
     else if (act === 'share-invite') {
@@ -1186,11 +1225,10 @@ document.addEventListener('submit', async (ev) => {
       toast(v > 0 ? `Salário normal: ${money(v)} por semana` : 'Salário normal apagado'); await refresh();
     }
     else if (kind === 'pct') {
-      const v = Object.fromEntries(GROUP_KEYS.map((g) => [g, parseMoney(form[g].value) || 0]));
-      const total = v.need + v.want + v.save;
-      if (Math.abs(total - 100) > 0.01) { toast(`A soma está em ${total}% — precisa ser 100%`); return; }
-      await S.store.updateHousehold(H().id, { pct_need: v.need, pct_want: v.want, pct_save: v.save });
-      toast('Regra salva'); await refresh();
+      const w = Math.round(parseMoney(form.want.value));
+      if (!(w >= 0 && w <= 100)) { toast('Use um número de 0 a 100'); return; }
+      await S.store.updateHousehold(H().id, { pct_need: 0, pct_want: w, pct_save: 100 - w });
+      toast(`Sobra: ${w}% desejos, ${100 - w}% poupança`); await refresh();
     }
     else if (kind === 'category') {
       const id = form.dataset.id;
